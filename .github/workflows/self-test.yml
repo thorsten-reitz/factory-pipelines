@@ -117,7 +117,7 @@ jobs:
           v=$(java -XshowSettings:properties -version 2>&1 | awk -F' = ' '/java.specification.version/ {print $2}')
           echo "java: $v, JAVA_HOME: $JAVA_HOME"
           [ "$v" = "$EXPECT" ] || { echo "::error::java ist $v, erwartet $EXPECT"; exit 1; }
-          "$JAVA_HOME/bin/java" -version 2>&1 | grep -q "version \"$EXPECT[.\"]" || { echo "::error::JAVA_HOME zeigt nicht auf JDK $EXPECT"; exit 1; }
+          "$JAVA_HOME/bin/java" -version 2>&1 | grep -q "version \"${EXPECT}[.\"]" || { echo "::error::JAVA_HOME zeigt nicht auf JDK $EXPECT"; exit 1; }
           ./mvnw -B -q verify
       - name: Gegenprobe - mit dem vorinstallierten JDK 17 lehnt der Enforcer ab
         if: matrix.expect == '21' && matrix.java_version != ''
