@@ -179,6 +179,7 @@ Was der Host danach tut:
 - **lint:** actionlint, shellcheck, [bats-Tests](tests/host.bats) der Host-Skripte, Schema, Compose-Dateien
 - **delivery:** der echte `delivery.yml` mit der [Demo-App](examples/demo-app): Konfiguration, Checks, Image, Test-Umgebung, E2E
 - **checks-java:** die Checks-Action mit einem [Maven-Projekt](examples/java-app) (Maven Wrapper, JUnit, Enforcer `requireJavaVersion [21,)`): `.java-version` 21 und 25 sowie ohne `.java-version` (Standard 21); ein späterer Schritt im selben Job sieht dasselbe JDK, und mit dem vorinstallierten JDK 17 scheitert der Build am Enforcer
+- **checks-root:** die Checks-Action mit der Demo-App und dem Maven-Projekt als Wurzel des Repos (`working_directory: "."`, in der Action `project/.`, `.` und `./`): Node aus `.nvmrc` bzw. JDK 21 werden erkannt und eingerichtet
 - **host-e2e:** der Runner als Deploy-Host, für beide Stufen (lokale Registry, SeaweedFS als S3, Test-Secrets): Deploy, kaputtes Image mit automatischem Rollback, manueller Rollback, Backup, Restore, Restore-Test; in der Stufe `kamal` zusätzlich der Nachweis, dass während Deploys und Rollback keine einzige Anfrage fehlschlägt
 - **k3s-e2e:** k3d-Cluster mit Argo CD (gleiche Chart-Version wie die cloud-init-Vorlage) und einem Wegwerf-Deploy-Branch dieses Repos: Deploy, kaputtes Image mit Rückkehr zum letzten guten Stand, zweiter Stand und manueller Rollback (Dauerabfrage ohne einen Fehler), Backup, Restore über den Deploy-Branch, Restore-Test
 
