@@ -2,6 +2,7 @@
 #   lint        actionlint, shellcheck, bats (Host-Skripte), Schema und Compose-Dateien
 #   delivery    der echte delivery.yml mit der Demo-App: Konfiguration, Checks, Image, Test-Umgebung, E2E
 #   checks-java die Checks-Action mit einem Maven-Projekt: JDK aus .java-version bzw. Standard 21
+#   checks-root die Checks-Action mit einem Projekt im Wurzelverzeichnis des Repos (Node und Java)
 #   host-e2e    der Runner als Deploy-Host: Deploy, kaputtes Image mit automatischem Rollback,
 #               manueller Rollback, Backup nach S3 (SeaweedFS), Restore, Restore-Test
 name: self-test
@@ -128,6 +129,47 @@ jobs:
             echo "::error::Build mit JDK 17 hätte am Enforcer scheitern müssen"; exit 1
           fi
           echo "JDK 17 abgelehnt, wie erwartet"
+
+  # Projekt im Wurzelverzeichnis des Repos: delivery.yml übergibt dann "project/." (working_directory ".").
+  # hashFiles() lehnt Muster mit "."-Segment ab, das darf die Checks-Action nicht treffen.
+  checks-root:
+    name: checks-root (${{ matrix.app }}, ${{ matrix.wd }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: demo-app, wd: project/., dest: project, tool: node }
+          - { app: java-app, wd: project/., dest: project, tool: java }
+          - { app: demo-app, wd: ./, dest: ., tool: node }
+          - { app: java-app, wd: ., dest: ., tool: java }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: .pipelines
+      - name: Beispielprojekt als Wurzel eines Repos
+        env:
+          APP: ${{ matrix.app }}
+          DEST: ${{ matrix.dest }}
+        run: |
+          mkdir -p "$DEST"
+          cp -a ".pipelines/examples/$APP/." "$DEST/"
+          # feste Node-Version, die nicht auf dem Runner vorinstalliert ist: beweist, dass .nvmrc erkannt wurde
+          [ "$APP" = demo-app ] && echo 22.11.0 > "$DEST/.nvmrc"
+          true
+      - uses: ./.pipelines/actions/checks
+        with:
+          working-directory: ${{ matrix.wd }}
+      - name: Werkzeug eingerichtet
+        env:
+          TOOL: ${{ matrix.tool }}
+        run: |
+          set -euo pipefail
+          case "$TOOL" in
+            node) v=$(node --version); echo "node: $v"; [ "$v" = v22.11.0 ] || { echo "::error::node ist $v, erwartet v22.11.0"; exit 1; } ;;
+            java) v=$(java -XshowSettings:properties -version 2>&1 | awk -F' = ' '/java.specification.version/ {print $2}')
+                  echo "java: $v"; [ "$v" = 21 ] || { echo "::error::java ist $v, erwartet 21"; exit 1; } ;;
+          esac
 
   host-e2e:
     name: host-e2e (${{ matrix.tier }})
