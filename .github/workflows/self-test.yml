@@ -1,6 +1,7 @@
 # Selbsttest von factory-pipelines. Drei Ebenen:
 #   lint        actionlint, shellcheck, bats (Host-Skripte), Schema und Compose-Dateien
 #   delivery    der echte delivery.yml mit der Demo-App: Konfiguration, Checks, Image, Test-Umgebung, E2E
+#   checks-java die Checks-Action mit einem Maven-Projekt: JDK aus .java-version bzw. Standard 21
 #   host-e2e    der Runner als Deploy-Host: Deploy, kaputtes Image mit automatischem Rollback,
 #               manueller Rollback, Backup nach S3 (SeaweedFS), Restore, Restore-Test
 name: self-test
@@ -78,6 +79,55 @@ jobs:
     with:
       config: .factory/delivery.json
       working_directory: examples/demo-app
+
+  checks-java:
+    name: checks-java (${{ matrix.case }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: java-version 21
+            java_version: "21"
+            expect: "21"
+          - case: java-version 25
+            java_version: "25"
+            expect: "25"
+          - case: ohne java-version
+            java_version: ""
+            expect: "21"
+    steps:
+      - uses: actions/checkout@v4
+      - name: .java-version setzen
+        env:
+          V: ${{ matrix.java_version }}
+        run: |
+          f=examples/java-app/.java-version
+          if [ -n "$V" ]; then echo "$V" > "$f"; else rm -f "$f"; fi
+      - uses: ./actions/checks
+        with:
+          working-directory: examples/java-app
+      # Im delivery-Job laufen install und e2e der Test-Umgebung erst nach den Checks: sie brauchen dasselbe JDK
+      - name: Späterer Schritt hat dasselbe JDK
+        working-directory: examples/java-app
+        env:
+          EXPECT: ${{ matrix.expect }}
+        run: |
+          set -euo pipefail
+          v=$(java -XshowSettings:properties -version 2>&1 | awk -F' = ' '/java.specification.version/ {print $2}')
+          echo "java: $v, JAVA_HOME: $JAVA_HOME"
+          [ "$v" = "$EXPECT" ] || { echo "::error::java ist $v, erwartet $EXPECT"; exit 1; }
+          "$JAVA_HOME/bin/java" -version 2>&1 | grep -q "version \"${EXPECT}[.\"]" || { echo "::error::JAVA_HOME zeigt nicht auf JDK $EXPECT"; exit 1; }
+          ./mvnw -B -q verify
+      - name: Gegenprobe - mit dem vorinstallierten JDK 17 lehnt der Enforcer ab
+        if: matrix.expect == '21' && matrix.java_version != ''
+        working-directory: examples/java-app
+        run: |
+          [ -n "${JAVA_HOME_17_X64:-}" ] || { echo "Kein JDK 17 auf dem Runner, Gegenprobe übersprungen"; exit 0; }
+          if JAVA_HOME="$JAVA_HOME_17_X64" ./mvnw -B -q validate; then
+            echo "::error::Build mit JDK 17 hätte am Enforcer scheitern müssen"; exit 1
+          fi
+          echo "JDK 17 abgelehnt, wie erwartet"
 
   host-e2e:
     name: host-e2e (${{ matrix.tier }})

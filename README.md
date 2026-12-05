@@ -95,6 +95,16 @@ Argo-Application (Chart von factory-pipelines  ─▶ argocd/<umgebung>/      �
 | `.github/workflows/delivery.yml` | Aufruf, Vorlage: [`templates/delivery.yml`](templates/delivery.yml) |
 | `.github/CODEOWNERS` | Review für `.github/`, `.factory/delivery.json`, `deploy/` |
 
+**Werkzeuge für Checks und E2E.** Vor den Checks richtet die Pipeline anhand der Dateien im Projektordner die passende Laufzeit ein. Sie gilt für den ganzen Job, also auch für `install` und `e2e` in der Test-Umgebung:
+
+| Datei im Projektordner | Werkzeug | Version |
+|---|---|---|
+| `package.json` | Node (`actions/setup-node`) | aus `.nvmrc`, sonst aktuelle LTS |
+| `pyproject.toml` | uv (`astral-sh/setup-uv`) | Python-Version regelt uv selbst (`requires-python`, `.python-version`) |
+| `pom.xml`, `build.gradle` oder `build.gradle.kts` | JDK Temurin (`actions/setup-java`), Cache für Maven bzw. Gradle | aus `.java-version` (z. B. `21`), sonst 21 |
+
+Java-Projekte brauchen also nur ihre Build-Datei, und `.java-version` mit der Mindestversion, wenn sie nicht 21 ist. Maven Wrapper (`./mvnw`) und Gradle Wrapper (`./gradlew`) laufen mit diesem JDK. Eine Testmatrix über mehrere JDK-Versionen gehört in die eigene CI des Projekts, die Pipeline baut und testet mit der Mindestversion.
+
 **Health-Endpunkte** (jede App):
 
 | Endpunkt | Prüft | Antwort |
@@ -168,6 +178,7 @@ Was der Host danach tut:
 
 - **lint:** actionlint, shellcheck, [bats-Tests](tests/host.bats) der Host-Skripte, Schema, Compose-Dateien
 - **delivery:** der echte `delivery.yml` mit der [Demo-App](examples/demo-app): Konfiguration, Checks, Image, Test-Umgebung, E2E
+- **checks-java:** die Checks-Action mit einem [Maven-Projekt](examples/java-app) (Maven Wrapper, JUnit, Enforcer `requireJavaVersion [21,)`): `.java-version` 21 und 25 sowie ohne `.java-version` (Standard 21); ein späterer Schritt im selben Job sieht dasselbe JDK, und mit dem vorinstallierten JDK 17 scheitert der Build am Enforcer
 - **host-e2e:** der Runner als Deploy-Host, für beide Stufen (lokale Registry, SeaweedFS als S3, Test-Secrets): Deploy, kaputtes Image mit automatischem Rollback, manueller Rollback, Backup, Restore, Restore-Test; in der Stufe `kamal` zusätzlich der Nachweis, dass während Deploys und Rollback keine einzige Anfrage fehlschlägt
 - **k3s-e2e:** k3d-Cluster mit Argo CD (gleiche Chart-Version wie die cloud-init-Vorlage) und einem Wegwerf-Deploy-Branch dieses Repos: Deploy, kaputtes Image mit Rückkehr zum letzten guten Stand, zweiter Stand und manueller Rollback (Dauerabfrage ohne einen Fehler), Backup, Restore über den Deploy-Branch, Restore-Test
 

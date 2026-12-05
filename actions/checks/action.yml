@@ -19,6 +19,23 @@ runs:
     - name: uv einrichten
       if: hashFiles(format('{0}/pyproject.toml', inputs.working-directory)) != ''
       uses: astral-sh/setup-uv@v6
+    # Java für Maven (pom.xml) und Gradle (build.gradle, build.gradle.kts). Version aus .java-version im
+    # Projekt (wie .nvmrc), sonst 21. setup-java setzt JAVA_HOME und PATH über GITHUB_ENV/GITHUB_PATH:
+    # spätere Schritte im selben Job (install und e2e in der Test-Umgebung) laufen mit demselben JDK.
+    - name: Java einrichten (.java-version)
+      if: hashFiles(format('{0}/pom.xml', inputs.working-directory), format('{0}/build.gradle', inputs.working-directory), format('{0}/build.gradle.kts', inputs.working-directory)) != '' && hashFiles(format('{0}/.java-version', inputs.working-directory)) != ''
+      uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version-file: ${{ inputs.working-directory }}/.java-version
+        cache: ${{ hashFiles(format('{0}/pom.xml', inputs.working-directory)) != '' && 'maven' || 'gradle' }}
+    - name: Java einrichten (21)
+      if: hashFiles(format('{0}/pom.xml', inputs.working-directory), format('{0}/build.gradle', inputs.working-directory), format('{0}/build.gradle.kts', inputs.working-directory)) != '' && hashFiles(format('{0}/.java-version', inputs.working-directory)) == ''
+      uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: "21"
+        cache: ${{ hashFiles(format('{0}/pom.xml', inputs.working-directory)) != '' && 'maven' || 'gradle' }}
     - name: Checks
       shell: bash
       working-directory: ${{ inputs.working-directory }}
