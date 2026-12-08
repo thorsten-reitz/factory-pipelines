@@ -529,6 +529,8 @@ jobs:
       - name: Bundle und Dateien
         run: |
           set -euo pipefail
-          unzip -l bundle/central-bundle.zip | tee /dev/stderr | grep -q 'greeting-cli-0.1.0-all.jar.asc'
+          listing=$(unzip -l bundle/central-bundle.zip)
+          echo "$listing"
+          grep -q 'greeting-cli-0.1.0-all.jar.asc' <<<"$listing" || { echo "::error::Signatur des lauffähigen JARs fehlt im Bundle"; exit 1; }
           ls -l files
           test -f files/greeting-0.1.0.jar && test -f files/greeting-0.1.0.cdx.json && test -f files/CHANGELOG-0.1.0.md
