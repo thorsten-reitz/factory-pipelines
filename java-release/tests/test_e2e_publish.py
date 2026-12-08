@@ -43,7 +43,8 @@ class PublishPathTest(unittest.TestCase):
         cfg = copy.deepcopy(BASE_CONFIG)
         cfg["image"] = {"name": f"{REGISTRY}/e2e/demo", "platforms": ["linux/amd64", "linux/arm64"]}
         cfg["central"]["licenseInJars"] = True
-        self.root, self.commit = git_project(self.dir / "p", version="1.0.0", config=cfg)
+        changelog = "# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-12-08\n\n### Added\n\n- Everything.\n"
+        self.root, self.commit = git_project(self.dir / "p", version="1.0.0", config=cfg, changelog=changelog)
         self.github = FakeGitHub().__enter__()
         self.central = FakeCentral().__enter__()
         self.github.tags["v1.0.0"] = self.commit
