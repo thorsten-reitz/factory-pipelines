@@ -63,6 +63,8 @@ Der Job „Checks, Image, Test-Umgebung" läuft bei jedem PR und jedem Push und 
 - in einem PR, der auf reine Doku-Commits in `main` umzieht, z. B. nach dem Status-Commit des Runners in `features/INDEX.md`;
 - beim erneuten Start eines Laufs für denselben Stand.
 
+Die Artefakt-Liste der API zeigt einen frisch hochgeladenen Nachweis nicht immer sofort. Sucht ein Lauf Sekunden danach, findet er ihn womöglich nicht und prüft vollständig; zwischen PR und Merge vergeht genug Zeit.
+
 Nachweise zählen nur aus Läufen dieses Repos, nicht aus Forks. **Vertrauensgrenze:** Wer Branches in das Repo pushen darf, kann über einen PR mit geändertem Workflow einen Nachweis für einen beliebigen Code-Stand hochladen und damit die Checks eines anderen PRs mit genau diesem Code-Stand entfallen lassen. Ein Nachweis ist also so vertrauenswürdig wie die Schreibrechte am Repo; das Review des PRs bleibt davon unberührt.
 
 **`actions: read` beim Aufrufer.** Für die Suche nach Nachweisen braucht der Job `actions: read`. Ein wiederverwendbarer Workflow bekommt nie mehr Rechte, als der Aufrufer gewährt, sonst startet der Lauf gar nicht. Wer von einer älteren Version kommt, ergänzt die Zeile in `.github/workflows/delivery.yml` des Projekts ([Vorlage](templates/delivery.yml)).
@@ -225,7 +227,7 @@ Was der Host danach tut:
 - **checks-java:** die Checks-Action mit einem [Maven-Projekt](examples/java-app) (Maven Wrapper, JUnit, Enforcer `requireJavaVersion [21,)`): `.java-version` 21 und 25 sowie ohne `.java-version` (Standard 21); ein späterer Schritt im selben Job sieht dasselbe JDK, und mit dem vorinstallierten JDK 17 scheitert der Build am Enforcer
 - **checks-root:** die Checks-Action mit der Demo-App und dem Maven-Projekt als Wurzel des Repos (`working_directory: "."`, in der Action `project/.`, `.` und `./`): Node aus `.nvmrc` bzw. JDK 21 werden erkannt und eingerichtet
 - **checks-skip:** die Checks-Action mit einem Wegwerf-Repo ([`tests/e2e/skip-repo.sh`](tests/e2e/skip-repo.sh)): Bei reinen Doku-Änderungen entfallen die Checks, bei einer Umbenennung nach `docs/`, einer Ausnahme (`except`) und bei Code nicht
-- **checks-verified:** dasselbe Repo mit Nachweisen: Die Checks laufen und laden den Nachweis hoch, derselbe Code-Stand mit geänderter Doku entfällt, neuer Code und eine Umbenennung nach `docs/` laufen wieder
+- **checks-verified:** dasselbe Repo mit Nachweisen, in zwei Jobs wie zwischen zwei Läufen: Der erste prüft und lädt den Nachweis hoch; im zweiten entfällt derselbe Code-Stand mit geänderter Doku, neuer Code und eine Umbenennung nach `docs/` laufen wieder
 - **host-e2e:** der Runner als Deploy-Host, für beide Stufen (lokale Registry, SeaweedFS als S3, Test-Secrets): Deploy, kaputtes Image mit automatischem Rollback, manueller Rollback, Backup, Restore, Restore-Test; in der Stufe `kamal` zusätzlich der Nachweis, dass während Deploys und Rollback keine einzige Anfrage fehlschlägt
 - **k3s-e2e:** k3d-Cluster mit Argo CD (gleiche Chart-Version wie die cloud-init-Vorlage) und einem Wegwerf-Deploy-Branch dieses Repos: Deploy, kaputtes Image mit Rückkehr zum letzten guten Stand, zweiter Stand und manueller Rollback (Dauerabfrage ohne einen Fehler), Backup, Restore über den Deploy-Branch, Restore-Test
 
