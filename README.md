@@ -187,7 +187,7 @@ Nicht im Selbsttest, erst im Pilotprojekt geprüft: die echte Anbindung an Infis
 
 ## Versionen
 
-`scripts/release.sh vX.Y.Z` setzt den Tag, zieht den Major-Tag (`v0`) nach und legt das Release an; `publish.yml` baut das Backup-Image (`ghcr.io/thorsten-reitz/factory-pipelines/backup:vX.Y.Z`). Projekte pinnen eine genaue Version, Renovate schlägt Updates als PR vor ([`templates/renovate.json`](templates/renovate.json)).
+`scripts/release.sh vX.Y.Z` läuft in zwei Schritten. Der erste Aufruf stellt Vorlage (`templates/delivery.yml`) und README auf vX.Y.Z um, committet und pusht nach `main`, damit der Tag Vorlagen enthält, die genau ihn aufrufen. Ist der Selbsttest auf diesem Commit grün, setzt derselbe Aufruf den Tag, zieht den Major-Tag (`v0`) nach und legt das Release an; `publish.yml` baut das Backup-Image (`ghcr.io/thorsten-reitz/factory-pipelines/backup:vX.Y.Z`). Projekte pinnen eine genaue Version, Renovate schlägt Updates als PR vor ([`templates/renovate.json`](templates/renovate.json)).
 
 Der Workflow lädt seine Actions aus genau dem Commit, den das Projekt aufruft (über `job_workflow_sha` im OIDC-Token). Version von Workflow und Actions können so nicht auseinanderlaufen.
 
