@@ -103,3 +103,50 @@ EOF
   run scripts/release.sh 0.3.2
   [ "$status" -eq 2 ]
 }
+
+# Aus PR #7 (Release-Komponente für Java) übernommen: deren Vorlage und README liegen nicht nur in templates/
+@test "Vorlage und README der Release-Komponente für Java ziehen mit" {
+  mkdir -p java-release .github/workflows
+  cat > templates/java-release.yml <<'YML'
+jobs:
+  release:
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release.yml@v0.3.1
+YML
+  cat > java-release/README.md <<'MD'
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release-build.yml@v0.3.1
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release-publish.yml@v0.3.1
+MD
+  git add -A
+  git commit -q -m java-release
+  git push -q origin main
+  run scripts/release.sh v0.3.2
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q 'java-release.yml@v0.3.2' templates/java-release.yml
+  grep -q 'java-release-build.yml@v0.3.2' java-release/README.md
+  grep -q 'java-release-publish.yml@v0.3.2' java-release/README.md
+  run grep -q '0\.3\.1' templates/java-release.yml java-release/README.md
+  [ "$status" -eq 1 ]
+}
+
+@test "Kopfkommentare der Workflows ziehen mit, andere Dokumente und Tests behalten ihre Version" {
+  mkdir -p .github/workflows docs tests
+  cat > .github/workflows/delivery.yml <<'YML'
+#       uses: thorsten-reitz/factory-pipelines/.github/workflows/delivery.yml@v0.1.0
+name: delivery
+YML
+  echo '    uses: thorsten-reitz/factory-pipelines/.github/workflows/delivery.yml@v0.4.0' > docs/MIGRATION.md
+  echo '    uses: thorsten-reitz/factory-pipelines/.github/workflows/delivery.yml@v0.3.1' > tests/README.md
+  git add -A
+  git commit -q -m mehr
+  git push -q origin main
+  run scripts/release.sh v0.3.2
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q 'delivery.yml@v0.3.2' .github/workflows/delivery.yml
+  grep -q 'delivery.yml@v0.4.0' docs/MIGRATION.md
+  grep -q 'delivery.yml@v0.3.1' tests/README.md
+  # zweiter Aufruf: alles nennt v0.3.2, es bleibt beim Tag-Schritt
+  export GH_STATE="$(git rev-parse HEAD) success"
+  run scripts/release.sh v0.3.2
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ -n "$(git -C ../origin.git tag -l v0.3.2)" ]
+}

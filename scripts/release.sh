@@ -18,16 +18,19 @@ if git rev-parse -q --verify "refs/tags/$V" >/dev/null || [ -n "$(git ls-remote 
   echo "Den Tag $V gibt es schon" >&2; exit 1
 fi
 
-# Stellen, an denen Vorlagen und README die Version nennen: Aufrufe der Workflows (jede Vorlage in templates/,
-# die einen Workflow von factory-pipelines aufruft, z. B. delivery.yml und checks.yml), Archiv und Ordner der
-# Host-Skripte im README
+# Stellen, an denen die Version steht: Aufrufe der Workflows (…/.github/workflows/<name>.yml@vX.Y.Z) in den
+# Vorlagen (templates/*.yml), in jedem README.md und in den Kopfkommentaren der Workflows (.github/workflows/*.yml),
+# dazu Archiv und Ordner der Host-Skripte im README. Andere Dokumente, etwa eine Migrationsanleitung für eine
+# bestimmte Version, bleiben, wie sie sind.
 WF='factory-pipelines/\.github/workflows/[A-Za-z0-9_-]+\.yml@'
-mapfile -t TEMPLATES < <(grep -lE "${WF}v[0-9]" templates/*.yml)
-FILES=("${TEMPLATES[@]}" README.md)
+mapfile -t CALLS < <(git ls-files -z -- 'templates/*.yml' README.md '*/README.md' '.github/workflows/*.yml' ':!tests/' |
+  xargs -0 -r grep -lE "${WF}v[0-9]" --)
+FILES=("${CALLS[@]}")
+[[ " ${FILES[*]} " == *" README.md "* ]] || FILES+=(README.md)
 VRE="${V//./\\.}"
 names_version() {
   local f
-  for f in "${FILES[@]}"; do
+  for f in "${CALLS[@]}"; do
     grep -qE "${WF}${VRE}([^0-9]|$)" "$f" || return 1
     # und keine andere Version mehr
     if grep -oE "${WF}v[0-9]+\.[0-9]+\.[0-9]+" "$f" | grep -qvE "@${VRE}$"; then return 1; fi
