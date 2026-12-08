@@ -30,6 +30,14 @@ permissions:
   id-token: write
   issues: write
   pull-requests: write
+  # read: Nachweise früherer Läufe (schon geprüfter Code-Stand) als Artefakte finden
+  actions: read
+
+# Ein neuer Push auf einen PR bricht dessen laufende Prüfung ab. Läufe auf main und manuelle Aktionen
+# (eigene Gruppe je Lauf) laufen immer zu Ende; Deploys stehen ohnehin je Umgebung in einer Warteschlange.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   delivery:
