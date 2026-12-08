@@ -1,16 +1,69 @@
 name: factory-checks
-description: Führt install und alle Checks aus .factory/setup.json aus, genau wie factory-verify in der Factory.
+description: >-
+  Führt install und alle Checks aus .factory/setup.json aus, genau wie factory-verify in der Factory. Bei reinen
+  Doku-Änderungen und bei einem schon geprüften Code-Stand entfallen sie, der Schritt meldet trotzdem Erfolg.
 inputs:
   working-directory:
     default: project
+  skip-docs-only:
+    description: "'true': Checks überspringen, wenn seit dem Vergleichsstand nur Dokumentation geändert wurde"
+    default: "true"
+  verified-id:
+    description: >-
+      Name des Nachweises für den Abgleich per Fingerabdruck, eindeutig je Job und Matrix-Zweig (z. B.
+      checks-java-21). Leer: kein Abgleich. Der Job braucht dann permissions: actions: read.
+    default: ""
+  verified-context:
+    description: Geht in den Fingerabdruck ein, z. B. Version der Pipeline oder Pfad der Konfiguration
+    default: ""
+  mark-verified:
+    description: "'true': nach grünen Checks den Nachweis hochladen (Artefakt verified-<fingerprint>-<id>, 7 Tage)"
+    default: "true"
+  base:
+    description: "Vergleichsstand für docs-only: im PR der Basis-Commit, beim Push der Stand davor"
+    default: ${{ github.event.pull_request.base.sha || github.event.before }}
+  head:
+    description: Geprüfter Commit, muss ausgecheckt sein
+    default: ${{ github.sha }}
+  github-token:
+    description: Für den Fetch des Vergleichsstands und die Suche nach Nachweisen
+    default: ${{ github.token }}
+outputs:
+  skipped:
+    description: "docs-only oder verified, wenn die Checks entfallen sind; leer, wenn sie gelaufen sind"
+    value: ${{ steps.scope.outputs.skipped }}
+  fingerprint:
+    description: Fingerabdruck des Code-Stands (leer, wenn er sich nicht sicher bestimmen ließ)
+    value: ${{ steps.scope.outputs.fingerprint }}
+  marker:
+    description: Name des Nachweis-Artefakts (leer ohne verified-id)
+    value: ${{ steps.scope.outputs.marker }}
+  marker-path:
+    description: Datei des Nachweises, zum Hochladen nach weiteren Prüfungen im selben Job (mark-verified false)
+    value: ${{ steps.scope.outputs.marker_path }}
 runs:
   using: composite
   steps:
+    # Scheitert die Entscheidung selbst, bleiben die Ausgaben leer und alle Checks laufen.
+    - name: Umfang bestimmen (nur Doku? schon geprüft?)
+      id: scope
+      continue-on-error: true
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        BASE: ${{ inputs.base }}
+        HEAD_SHA: ${{ inputs.head }}
+        SKIP_DOCS_ONLY: ${{ inputs.skip-docs-only }}
+        VERIFIED_ID: ${{ inputs.verified-id }}
+        VERIFIED_CONTEXT: ${{ inputs.verified-context }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: '"$GITHUB_ACTION_PATH/scope.sh"'
     # Welche Werkzeuge das Projekt braucht, entscheiden die Dateien im Projektordner. Geprüft wird in bash
     # statt mit hashFiles(): dessen Muster dürfen keine Segmente "." oder ".." enthalten, und ein Projekt im
     # Wurzelverzeichnis des Repos kommt als "project/." an.
     - name: Werkzeuge erkennen
       id: detect
+      if: steps.scope.outputs.skipped == ''
       shell: bash
       env:
         WD: ${{ inputs.working-directory }}
@@ -25,6 +78,12 @@ runs:
           if has pom.xml build.gradle build.gradle.kts; then
             echo "java=$(has .java-version && echo file || echo default)"
             echo "java_cache=$(has pom.xml && echo maven || echo gradle)"
+          fi
+          if has pom.xml; then
+            # Schlüssel des Maven-Caches: alle pom.xml und die Version des Maven Wrappers
+            key=$( { find "$d" -name pom.xml -not -path '*/target/*' -not -path '*/node_modules/*' -print0 | sort -z | xargs -0 cat || true
+                     cat "$d/.mvn/wrapper/maven-wrapper.properties" 2>/dev/null || true; } | sha256sum | cut -c1-32)
+            echo "maven_key=$key"
           fi
         } | tee -a "$GITHUB_OUTPUT"
     - name: Node einrichten (.nvmrc)
@@ -43,21 +102,69 @@ runs:
     # Java für Maven (pom.xml) und Gradle (build.gradle, build.gradle.kts). Version aus .java-version im
     # Projekt (wie .nvmrc), sonst 21. setup-java setzt JAVA_HOME und PATH über GITHUB_ENV/GITHUB_PATH:
     # spätere Schritte im selben Job (install und e2e in der Test-Umgebung) laufen mit demselben JDK.
+    # Gradle nutzt den Cache von setup-java, Maven einen eigenen (nächster Schritt).
     - name: Java einrichten (.java-version)
       if: steps.detect.outputs.java == 'file'
       uses: actions/setup-java@v5
       with:
         distribution: temurin
         java-version-file: ${{ steps.detect.outputs.dir }}/.java-version
-        cache: ${{ steps.detect.outputs.java_cache }}
+        cache: ${{ steps.detect.outputs.java_cache == 'gradle' && 'gradle' || '' }}
     - name: Java einrichten (21)
       if: steps.detect.outputs.java == 'default'
       uses: actions/setup-java@v5
       with:
         distribution: temurin
         java-version: "21"
-        cache: ${{ steps.detect.outputs.java_cache }}
+        cache: ${{ steps.detect.outputs.java_cache == 'gradle' && 'gradle' || '' }}
+    # Statt "cache: maven" von setup-java, das nur den genauen Schlüssel kennt: Nach einer Änderung an einer
+    # pom.xml (Versionssprung, Renovate) holt restore-keys den vorigen Cache, Maven lädt nur, was neu ist, und
+    # stößt seltener an das Rate-Limit von Maven Central (HTTP 429). Mit ~/.m2/wrapper muss der Maven Wrapper
+    # Maven nicht bei jedem Lauf neu laden. Gespeichert wird nur nach einem erfolgreichen Job.
+    - name: Maven-Cache (Repository und Wrapper)
+      if: steps.detect.outputs.java_cache == 'maven'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.m2/repository
+          ~/.m2/wrapper
+        key: factory-maven-${{ runner.os }}-${{ steps.detect.outputs.maven_key }}
+        restore-keys: |
+          factory-maven-${{ runner.os }}-
+    # Maven Central drosselt geteilte Adressen von CI-Runnern (HTTP 429). Maven wiederholt solche Anfragen bis zu
+    # 6-mal und wartet 10 s × Versuch, wenn der Server kein Retry-After schickt (Maven 3.9: Resolver 1.9,
+    # aether.connector.*; Maven 3.10 und 4: Resolver 2, aether.transport.*). Eigene Werte des Projekts in
+    # .mvn/maven.config haben Vorrang. Der Maven Wrapper lädt Maven mit wget und gibt beim ersten Fehler auf:
+    # Die wgetrc lässt wget selbst bis zu 10-mal wiederholen.
+    - name: Maven-Downloads wiederholen (Rate-Limit von Maven Central)
+      if: steps.detect.outputs.java_cache == 'maven'
+      shell: bash
+      run: |
+        set -euo pipefail
+        opts=""
+        for p in connector transport; do
+          opts+=" -Daether.$p.http.retryHandler.count=6 -Daether.$p.http.retryHandler.interval=10000"
+        done
+        rc="$RUNNER_TEMP/factory-wgetrc"
+        printf '%s\n' "tries = 10" "waitretry = 30" "retry_connrefused = on" "retry_on_http_error = 429,500,502,503,504" > "$rc"
+        {
+          echo "MAVEN_OPTS=${MAVEN_OPTS:+$MAVEN_OPTS }${opts# }"
+          echo "WGETRC=$rc"
+        } >> "$GITHUB_ENV"
     - name: Checks
+      if: steps.scope.outputs.skipped == ''
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: '"$GITHUB_ACTION_PATH/run-checks.sh"'
+    # Nachweis für spätere Läufe desselben Jobs mit demselben Code-Stand. Ein Fehler beim Hochladen lässt die
+    # Checks nicht scheitern: Dann läuft der nächste Lauf eben vollständig.
+    - name: Nachweis hochladen
+      if: inputs.mark-verified == 'true' && steps.scope.outputs.skipped == '' && steps.scope.outputs.marker != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.scope.outputs.marker }}
+        path: ${{ steps.scope.outputs.marker_path }}
+        retention-days: 7
+        overwrite: true
+        if-no-files-found: warn
