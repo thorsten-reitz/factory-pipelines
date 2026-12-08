@@ -18,19 +18,29 @@ if git rev-parse -q --verify "refs/tags/$V" >/dev/null || [ -n "$(git ls-remote 
   echo "Den Tag $V gibt es schon" >&2; exit 1
 fi
 
-# Stellen, an denen Vorlage und README die Version nennen: Aufruf des Workflows, Archiv und Ordner der Host-Skripte
+# Stellen, an denen Vorlagen und READMEs die Version nennen: Aufruf der Workflows (delivery.yml, java-release*.yml),
+# Archiv und Ordner der Host-Skripte
 FILES=(templates/delivery.yml README.md)
+for f in templates/java-release.yml java-release/README.md .github/workflows/java-release.yml; do
+  if [ -f "$f" ]; then FILES+=("$f"); fi
+done
 VRE="${V//./\\.}"
+# Aufrufe eines Workflows mit einer anderen Version als $V
+stale_calls() {
+  grep -hoE "(delivery|java-release[a-z-]*)\.yml@v[0-9]+\.[0-9]+\.[0-9]+" "${FILES[@]}" | grep -vE "@${VRE}$"
+}
 names_version() {
   grep -qE "delivery\.yml@${VRE}([^0-9]|$)" templates/delivery.yml &&
     grep -qE "delivery\.yml@${VRE}([^0-9]|$)" README.md &&
     grep -qF "refs/tags/$V.tar.gz" README.md &&
-    grep -qF "/opt/factory-pipelines-${V#v}/" README.md
+    grep -qF "/opt/factory-pipelines-${V#v}/" README.md &&
+    { [ ! -f templates/java-release.yml ] || grep -qE "java-release\.yml@${VRE}([^0-9]|$)" templates/java-release.yml; } &&
+    ! stale_calls >/dev/null
 }
 
 if ! names_version; then
   for f in "${FILES[@]}"; do
-    sed -E -e "s#(delivery\.yml@)v[0-9]+\.[0-9]+\.[0-9]+#\1$V#g" \
+    sed -E -e "s#((delivery|java-release[a-z-]*)\.yml@)v[0-9]+\.[0-9]+\.[0-9]+#\1$V#g" \
       -e "s#(refs/tags/)v[0-9]+\.[0-9]+\.[0-9]+(\.tar\.gz)#\1$V\2#g" \
       -e "s#(/opt/factory-pipelines-)[0-9]+\.[0-9]+\.[0-9]+/#\1${V#v}/#g" "$f" > "$f.tmp"
     cat "$f.tmp" > "$f"

@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/thorsten-reitz/factory-pipelines/main/schema/release.schema.json",
+  "title": "Release-Konfiguration eines Java-Projekts (.factory/release.json)",
+  "description": "Gelesen von java-release-build.yml und java-release-publish.yml. Es gilt nur die hier beschriebene Teilmenge von JSON Schema (type, properties, required, additionalProperties, items, enum, pattern, minLength, minItems, uniqueItems, default, $ref auf $defs), denn die Release-Skripte prüfen ohne Zusatzpakete.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "name": {
+      "description": "Name des Produkts in Titeln und Notizen, z. B. off-engine (GitHub Release: \"off-engine 1.2.3\")",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]*$"
+    },
+    "java": {
+      "description": "JDK-Versionen der Release-Checks (Temurin). Die erste baut Bundle, JAR und Image-Tests.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": ["21"]
+    },
+    "changelog": {
+      "description": "Changelog im Format Keep a Changelog; der Abschnitt \"## [X.Y.Z]\" sind die Release-Notizen",
+      "type": "string",
+      "minLength": 1,
+      "default": "CHANGELOG.md"
+    },
+    "environment": {
+      "description": "GitHub-Umgebung mit Pflicht-Freigabe für das Veröffentlichen",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "default": "release"
+    },
+    "license": {
+      "description": "SPDX-Kennung der Lizenz; geprüft in POMs (Central) und META-INF/LICENSE der JARs",
+      "type": "string",
+      "minLength": 1,
+      "default": "Apache-2.0"
+    },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "properties": {
+        "verify": {
+          "description": "Build mit allen Tests, auf jeder JDK-Version",
+          "type": "string",
+          "minLength": 1,
+          "default": "./mvnw -B verify"
+        },
+        "reproducible": {
+          "description": "Zweiter Build in einer Kopie ohne target/ und .git; jede JAR des ersten Builds muss bytegleich sein. Leer: keine Prüfung.",
+          "type": "string",
+          "default": "./mvnw -B -q -DskipTests package"
+        }
+      }
+    },
+    "checks": {
+      "description": "Eigene Prüfungen nach dem Build, auf jeder JDK-Version (bash; Umgebung: VERSION, COMMIT, MODE)",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": []
+    },
+    "jars": {
+      "description": "Weitere JARs, deren Manifest Implementation-Version = Version haben muss; {version} wird ersetzt",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": []
+    },
+    "central": {
+      "description": "Veröffentlichung auf Maven Central über das Central Portal",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "modules"],
+      "properties": {
+        "namespace": {
+          "description": "groupId der Module (der verifizierte Namespace im Central Portal)",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$"
+        },
+        "modules": {
+          "description": "Genau diese Module stehen im Bundle; alles andere bricht ab, außer es passt auf exclude",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/module" }
+        },
+        "sbom": {
+          "description": "Jedes Modul liefert eine CycloneDX-SBOM (-cyclonedx.json und -cyclonedx.xml) mit genau seinen Laufzeit-Abhängigkeiten",
+          "type": "boolean",
+          "default": true
+        },
+        "licenseInJars": {
+          "description": "Jedes JAR (auch sources und javadoc) enthält META-INF/LICENSE mit der Lizenz aus \"license\"",
+          "type": "boolean",
+          "default": true
+        },
+        "exclude": {
+          "description": "Dateien, die der Build zwar ablegt, die aber nicht ins Bundle gehören (Glob auf Dateiname oder Pfad), z. B. *-tests.jar",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
+        },
+        "stage": {
+          "description": "Legt die Artefakte ohne Signatur in $STAGING ab (Maven-Repository-Layout). Ohne Tests, die liefen vorher.",
+          "type": "string",
+          "minLength": 1,
+          "default": "./mvnw -B -ntp -Prelease -DskipTests deploy dependency:list -DincludeScope=runtime -DoutputFile=target/runtime-dependencies.txt -DappendOutput=false -DaltDeploymentRepository=release-staging::file://$STAGING"
+        }
+      }
+    },
+    "jar": {
+      "description": "Lauffähiges JAR für das GitHub Release",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "asset"],
+      "properties": {
+        "path": { "description": "Pfad nach dem Build, {version} wird ersetzt", "type": "string", "minLength": 1 },
+        "asset": { "description": "Dateiname im GitHub Release, mit {version}", "type": "string", "pattern": "\\{version\\}" },
+        "probe": {
+          "description": "java -jar <JAR> <args...> muss mit 0 enden und in der ersten Zeile expect treffen ({version} wird ersetzt)",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["args", "expect"],
+          "properties": {
+            "args": { "type": "array", "items": { "type": "string" } },
+            "expect": { "type": "string", "minLength": 1 }
+          }
+        },
+        "sbom": {
+          "description": "CycloneDX-SBOM des JARs: Befehl, der sie schreibt, und Pfad",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path"],
+          "properties": {
+            "command": { "type": "string", "minLength": 1 },
+            "path": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "image": {
+      "description": "Container-Image: einmal gebaut, getestet, gescannt und per Digest veröffentlicht",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "description": "Ziel ohne Tag, z. B. ghcr.io/open-fitness-framework/off-engine",
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$"
+        },
+        "rehearsal": {
+          "description": "Ziel des Probelaufs (Tag vX.Y.Z-rc.N); Standard: name + \"-rehearsal\"",
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$"
+        },
+        "platforms": {
+          "type": "array",
+          "items": { "enum": ["linux/amd64", "linux/arm64"] },
+          "minItems": 1,
+          "uniqueItems": true,
+          "default": ["linux/amd64"]
+        },
+        "context": { "type": "string", "minLength": 1, "default": "." },
+        "dockerfile": { "type": "string", "minLength": 1, "default": "Dockerfile" },
+        "test": {
+          "description": "Test des gebauten Images (bash; Umgebung: IMAGE mit Digest, VERSION, COMMIT)",
+          "type": "string"
+        },
+        "scan": {
+          "description": "Trivy: eine kritische Schwachstelle mit Fix stoppt das Release",
+          "type": "boolean",
+          "default": true
+        },
+        "minorTag": {
+          "description": "X.Y zeigt auf den höchsten veröffentlichten Patch der Linie",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "assets": {
+      "description": "Befehle, die weitere Dateien für das GitHub Release nach $ASSETS schreiben (Umgebung: VERSION, COMMIT)",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": []
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "properties": {
+        "message": {
+          "description": "Commit-Nachricht und PR-Titel; {next} und {version} werden ersetzt",
+          "type": "string",
+          "pattern": "\\{next\\}",
+          "default": "chore(release): prepare the next development version {next}"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifactId"],
+      "properties": {
+        "artifactId": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
+        "path": { "description": "Modulordner; Standard: \".\" bei packaging pom, sonst artifactId", "type": "string", "minLength": 1 },
+        "packaging": { "enum": ["jar", "pom"], "default": "jar" },
+        "classifiers": {
+          "description": "weitere JARs außer sources und javadoc, z. B. all",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
+          "uniqueItems": true,
+          "default": []
+        }
+      }
+    }
+  }
+}

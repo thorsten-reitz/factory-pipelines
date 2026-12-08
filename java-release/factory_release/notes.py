@@ -1,0 +1,123 @@
+"""Notizen des GitHub Release (Inhalt fürs Projekt, deshalb auf Englisch)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from . import changelog, versions
+from .central import group_path
+
+
+def unfixed_criticals(report: Path) -> list[str]:
+    data = json.loads(report.read_text(encoding="utf-8"))
+    found = set()
+    for result in data.get("Results") or []:
+        for vuln in result.get("Vulnerabilities") or []:
+            if vuln.get("Severity") == "CRITICAL" and not vuln.get("FixedVersion"):
+                found.add(
+                    f"{vuln.get('VulnerabilityID')} in {vuln.get('PkgName')} "
+                    f"{vuln.get('InstalledVersion')} ({result.get('Target')})"
+                )
+    return sorted(found)
+
+
+def build(
+    config: dict,
+    root: Path,
+    version: str,
+    mode: str,
+    repository: str,
+    image: str | None = None,
+    digest: str | None = None,
+    platforms: dict[str, str] | None = None,
+    minor_tag: str = "none",
+    scan: Path | None = None,
+    assets: list[str] | None = None,
+) -> str:
+    rehearsal = mode == "rehearsal"
+    body = changelog.section_for(root / config["changelog"], version, fallback=mode != "release")
+    lines: list[str] = []
+    if rehearsal:
+        lines += [
+            f"> **Publish rehearsal** for {versions.base(version)}: the whole publish path ran on a pre-release tag. "
+            "The image went to a separate rehearsal name, Maven Central only validated the bundle and dropped it. "
+            "Do not use these files.",
+            "",
+        ]
+    elif mode == "dry-run":
+        lines += ["> **Dry run:** nothing was pushed, uploaded, attested or released.", ""]
+    lines += [body]
+
+    central = config.get("central")
+    if central:
+        lines += ["", "## Maven Central", ""]
+        if rehearsal:
+            lines.append("Validated by the Central Portal and dropped (rehearsal); not published.")
+        else:
+            for module in central["modules"]:
+                coordinate = f"{central['namespace']}:{module['artifactId']}:{version}"
+                url = f"https://central.sonatype.com/artifact/{central['namespace']}/{module['artifactId']}/{version}"
+                lines.append(f"- [`{coordinate}`]({url})")
+            lines += ["", "Signed with the project's release key; every file has `.asc`, `.md5` and `.sha1`."]
+
+    if image and digest:
+        platforms = platforms or {}
+        lines += ["", "## Image", "", f"`{image}@{digest}`"]
+        if platforms:
+            lines.append("")
+            lines += [f"- `{platform}`: `{platform_digest}`" for platform, platform_digest in sorted(platforms.items())]
+        lines.append("")
+        line = versions.minor_line(version)
+        if minor_tag == "move":
+            lines.append(f"Tags: `{version}` and `{line}`. There is no `latest` tag.")
+        elif minor_tag == "keep":
+            lines.append(
+                f"Tag: `{version}`. `{line}` stays on the higher patch of this line that is already released. "
+                "There is no `latest` tag."
+            )
+        else:
+            lines.append(f"Tag: `{version}`. There is no `latest` tag.")
+        lines += [
+            "",
+            "This is the image that was tested and scanned in the release run; it was pushed by digest, not rebuilt.",
+            "",
+            f"Pull by digest: `docker pull {image}@{digest}`",
+        ]
+    if scan is not None and scan.is_file():
+        criticals = unfixed_criticals(scan)
+        lines += ["", "## Image scan", ""]
+        if criticals:
+            lines += [
+                "Critical vulnerabilities without an available fix (they do not stop a release; "
+                "a critical vulnerability with a fix does):",
+                "",
+            ]
+            lines += [f"- {entry}" for entry in criticals]
+        else:
+            lines.append("No critical vulnerability without a fix was found in the image.")
+
+    lines += ["", "## Verify", ""]
+    if assets:
+        lines += ["`SHA256SUMS` covers every attached file: `sha256sum -c SHA256SUMS`.", ""]
+    lines.append("Build provenance attestations:")
+    lines.append("")
+    for asset in assets or []:
+        if asset != "SHA256SUMS" and not asset.endswith(".spdx.json") and not asset.endswith(".cdx.json"):
+            lines.append(f"- `gh attestation verify {asset} --repo {repository}`")
+    if central and not rehearsal:
+        module = next((m for m in central["modules"] if m["packaging"] == "jar"), None)
+        if module:
+            jar = f"{module['artifactId']}-{version}.jar"
+            lines.append(
+                f"- `gh attestation verify {jar} --repo {repository}` "
+                f"(from `{group_path(central['namespace'])}/{module['artifactId']}/{version}/`)"
+            )
+    if image and digest:
+        lines.append(f"- `gh attestation verify oci://{image}:{version} --repo {repository}`")
+    lines += [
+        "",
+        "Add `--predicate-type https://cyclonedx.org/bom` (JAR) or `--predicate-type https://spdx.dev/Document/v2.3` "
+        "(image) to verify an SBOM attestation.",
+    ]
+    return "\n".join(lines) + "\n"

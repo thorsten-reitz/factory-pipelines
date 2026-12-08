@@ -1,0 +1,55 @@
+# .github/workflows/release.yml eines Java-Projekts. Konfiguration: .factory/release.json
+# (Vorlage: templates/release.example.json). Doku: java-release/README.md in factory-pipelines.
+#
+# - Tag vX.Y.Z auf dem Standard-Branch: Release (nach Freigabe an der Umgebung "release").
+# - Tag vX.Y.Z-rc.N: Probelauf des ganzen Veröffentlichungswegs vor dem ersten echten Tag.
+# - Pull Requests, die das Release betreffen, und "Run workflow": Trockenlauf, nichts wird veröffentlicht.
+name: release
+
+on:
+  push:
+    # Jeder Tag startet den Lauf, damit eine falsche Tag-Form im ersten Job sichtbar scheitert
+    tags: ["**"]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Trockenlauf (ein Release startet nur mit einem Tag vX.Y.Z)
+        type: boolean
+        default: true
+      version:
+        description: "Version des Trockenlaufs, z. B. 0.2.0 (Standard: POM-Version ohne -SNAPSHOT)"
+        type: string
+        required: false
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .factory/release.json
+      - "**/pom.xml"
+      - .mvn/**
+      - Dockerfile
+      - .dockerignore
+      - CHANGELOG.md
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Ein neuer Push auf einen PR ersetzt seinen Trockenlauf; Releases und manuelle Läufe laufen immer zu Ende
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  release:
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release.yml@v0.3.2
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+      pull-requests: write
+      actions: read
+    with:
+      dry-run: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.dry-run) || '' }}
+      version: ${{ inputs.version }}
+    # Secrets der Umgebung "release" (GPG_*, MAVEN_CENTRAL_*) und die der GitHub App (RELEASE_APP_*)
+    secrets: inherit
