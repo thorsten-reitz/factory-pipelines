@@ -115,8 +115,9 @@ runs:
       if: steps.detect.outputs.uv == 'true'
       uses: astral-sh/setup-uv@v6
     # Java für Maven (pom.xml) und Gradle (build.gradle, build.gradle.kts). Version aus der Eingabe java-version,
-    # sonst aus .java-version im Projekt (wie .nvmrc), sonst 21. setup-java setzt JAVA_HOME und PATH über GITHUB_ENV/GITHUB_PATH:
-    # spätere Schritte im selben Job (install und e2e in der Test-Umgebung) laufen mit demselben JDK.
+    # sonst aus .java-version im Projekt (wie .nvmrc), sonst 21. setup-java setzt JAVA_HOME und PATH über
+    # GITHUB_ENV/GITHUB_PATH: spätere Schritte im selben Job (install und e2e in der Test-Umgebung) laufen mit
+    # demselben JDK.
     # Gradle nutzt den Cache von setup-java, Maven einen eigenen (nächster Schritt).
     - name: Java einrichten (.java-version)
       if: steps.detect.outputs.java == 'file'
