@@ -17,6 +17,8 @@ jobs:
       config: .factory/delivery.json
 ```
 
+Die Vorlage setzt dazu `permissions` (darunter `actions: read`, siehe [Was übersprungen wird](#was-übersprungen-wird)) und `concurrency`: Ein neuer Push auf einen PR bricht dessen laufende Prüfung ab, Läufe auf `main` und manuelle Aktionen laufen immer zu Ende.
+
 Damit läuft bei jedem PR und jedem Push auf `main`:
 
 1. **Konfiguration:** `.factory/delivery.json` wird gegen [`schema/delivery.schema.json`](schema/delivery.schema.json) geprüft. Ein Tippfehler bricht sofort mit klarer Meldung ab.
@@ -26,6 +28,46 @@ Damit läuft bei jedem PR und jedem Push auf `main`:
 5. **production:** derselbe Digest, nach Freigabe an der GitHub-Umgebung `production`.
 
 Von Hand (Actions → delivery → Run workflow): `deploy`, `rollback` oder `restore` für staging oder production.
+
+Jeder Job hat ein Zeitlimit statt der 360 Minuten von GitHub: Konfiguration 10 Minuten, Checks, Image und Test-Umgebung 60 (Eingabe `ci_timeout_minutes`), Deploy 45, Rollback und Restore 60.
+
+## Was übersprungen wird
+
+Der Job „Checks, Image, Test-Umgebung" läuft bei jedem PR und jedem Push und meldet Erfolg, auch wenn er Arbeit auslässt. So taugt er als Pflicht-Check: Ein Pfadfilter im Workflow (`paths-ignore`) ließe ihn bei reinen Doku-Änderungen ausstehen, und der PR wäre blockiert.
+
+| Fall | Erkannt an | Entfällt |
+|---|---|---|
+| **Nur Dokumentation** (`docs-only`) | Alle geänderten Dateien passen auf die Doku-Muster. Verglichen wird im PR mit dem Basis-Commit, beim Push mit dem Stand davor | Checks, Image, Test-Umgebung, E2E. Auf `main` auch Push und Deploy: Am Code hat sich nichts geändert |
+| **Schon geprüft** (`verified`) | Ein früherer, vollständig grüner Lauf hat denselben Code-Stand geprüft (Fingerabdruck, siehe unten) | Checks, Test-Umgebung, E2E. Soll deployt werden, wird das Image gebaut, gescannt und gepusht |
+
+**Doku-Muster** stehen in `.factory/setup.json` unter `docs`. Ohne Angabe gilt `docs/**`, `features/**` und `*.md`:
+
+```json
+"docs": {
+  "paths": ["docs/**", "features/**", "*.md"],
+  "except": ["docs/operations.md"]
+}
+```
+
+- Syntax wie bei `paths` in GitHub Actions, relativ zum Projektordner: `*` passt innerhalb eines Ordners, `**` auch über Ordner hinweg, `?` auf ein Zeichen, ein `/` am Ende steht für den ganzen Ordner. `*.md` meint also nur Markdown im Projektordner selbst, nicht `src/README.md`.
+- `paths` ersetzt die Standardmuster. `"paths": []` schaltet docs-only ab, und der Fingerabdruck umfasst dann alle Dateien.
+- `except` nennt Dateien, die auf `paths` passen, aber vom Build oder von Tests gelesen werden. Sie zählen als Code, z. B. ein Ereigniskatalog in `docs/operations.md`, den ein Test mit dem Code abgleicht.
+- Umbenennungen zählen mit altem und neuem Pfad (`git diff --no-renames`): `src/A.java` → `docs/A.java` ist eine Code-Änderung.
+- Dateien außerhalb des Projektordners (`working_directory`) zählen immer als Code.
+
+**Im Zweifel läuft alles:** kein Vergleichsstand (erster Push eines Branches, manueller Start), Vergleichsstand nicht abrufbar, keine geänderte Datei, `docs` in falscher Form, ausgecheckt ist ein anderer als der geprüfte Commit oder ein vorheriger Schritt hat Dateien geändert, Nachweise nicht lesbar.
+
+**Fingerabdruck und Nachweis.** Der Fingerabdruck ist ein SHA-256 über alle Dateien des Commits (Pfad, Modus, Inhalt) außer den Doku-Pfaden, dazu Projektordner, Doku-Muster, die Version von factory-pipelines und der Pfad der `delivery.json`. Nach einem vollständig grünen Job (Checks, Image, Test-Umgebung, E2E) lädt er ein winziges Artefakt `verified-<fingerprint>-delivery-ci` hoch, aufbewahrt 7 Tage. Vor den Checks sucht der nächste Lauf über die Actions-API nach diesem Namen. So entfallen die Checks
+
+- beim Push auf `main` nach einem Rebase-Merge: Der Baum ist derselbe wie im geprüften PR;
+- in einem PR, der auf reine Doku-Commits in `main` umzieht, z. B. nach dem Status-Commit des Runners in `features/INDEX.md`;
+- beim erneuten Start eines Laufs für denselben Stand.
+
+Nachweise zählen nur aus Läufen dieses Repos, nicht aus Forks. **Vertrauensgrenze:** Wer Branches in das Repo pushen darf, kann über einen PR mit geändertem Workflow einen Nachweis für einen beliebigen Code-Stand hochladen und damit die Checks eines anderen PRs mit genau diesem Code-Stand entfallen lassen. Ein Nachweis ist also so vertrauenswürdig wie die Schreibrechte am Repo; das Review des PRs bleibt davon unberührt.
+
+**`actions: read` beim Aufrufer.** Für die Suche nach Nachweisen braucht der Job `actions: read`. Ein wiederverwendbarer Workflow bekommt nie mehr Rechte, als der Aufrufer gewährt, sonst startet der Lauf gar nicht. Wer von einer älteren Version kommt, ergänzt die Zeile in `.github/workflows/delivery.yml` des Projekts ([Vorlage](templates/delivery.yml)).
+
+**Checks-Action in eigener CI.** [`actions/checks`](actions/checks/action.yml) lässt sich auch einzeln verwenden. docs-only ist dort eingeschaltet (`skip-docs-only`), der Abgleich per Fingerabdruck nur mit `verified-id`. Die ID muss je Job und Matrix-Zweig eindeutig sein (z. B. `checks-java-${{ matrix.java }}`), sonst gilt der Nachweis eines Zweigs für alle. Mit `verified-id` braucht der Job `actions: read`; den Nachweis lädt die Action nach grünen Checks selbst hoch (`mark-verified`). Weitere Eingaben: `verified-context` (geht in den Fingerabdruck ein), `base` und `head` (Vergleichsstand und geprüfter Commit), Ausgaben `skipped` (`docs-only`, `verified` oder leer), `fingerprint`, `marker`.
 
 ## Ablauf eines Deploys
 
@@ -88,7 +130,7 @@ Argo-Application (Chart von factory-pipelines  ─▶ argocd/<umgebung>/      �
 | Datei | Zweck |
 |---|---|
 | `.factory/delivery.json` | Betriebsschalter, Schema: [`schema/delivery.schema.json`](schema/delivery.schema.json), Beispiel: [`templates/delivery.example.json`](templates/delivery.example.json) |
-| `.factory/setup.json` | `install`, `checks`, optional `e2e` (bekommt `BASE_URL`). Werkzeuge der Plattform-Checks (`actionlint`, `check-jsonschema`, `hadolint`) installiert die Pipeline selbst, wenn ein Check sie verwendet |
+| `.factory/setup.json` | `install`, `checks`, optional `e2e` (bekommt `BASE_URL`) und `docs` (Doku-Muster, siehe [Was übersprungen wird](#was-übersprungen-wird)). Werkzeuge der Plattform-Checks (`actionlint`, `check-jsonschema`, `hadolint`) installiert die Pipeline selbst, wenn ein Check sie verwendet |
 | `Dockerfile` | nimmt `ARG GIT_COMMIT` und `ARG APP_VERSION` an und gibt sie über `/health` aus |
 | `deploy/compose.yml` | staging/production, Vorlage: [`templates/compose.yml`](templates/compose.yml). Dienste mit festen Namen: `migrate` (Profil `migrate`, vor dem Umschalten), `seed` (Profil `seed`, nur staging mit `data: "seed"`, idempotent) |
 | `deploy/compose.test.yml` | Test-Umgebung in CI, Vorlage: [`templates/compose.test.yml`](templates/compose.test.yml) |
@@ -101,9 +143,11 @@ Argo-Application (Chart von factory-pipelines  ─▶ argocd/<umgebung>/      �
 |---|---|---|
 | `package.json` | Node (`actions/setup-node`) | aus `.nvmrc`, sonst aktuelle LTS |
 | `pyproject.toml` | uv (`astral-sh/setup-uv`) | Python-Version regelt uv selbst (`requires-python`, `.python-version`) |
-| `pom.xml`, `build.gradle` oder `build.gradle.kts` | JDK Temurin (`actions/setup-java`), Cache für Maven bzw. Gradle | aus `.java-version` (z. B. `21`), sonst 21 |
+| `pom.xml`, `build.gradle` oder `build.gradle.kts` | JDK Temurin (`actions/setup-java`), Cache für Maven (siehe unten) bzw. Gradle (`setup-java`) | aus `.java-version` (z. B. `21`), sonst 21 |
 
 Java-Projekte brauchen also nur ihre Build-Datei, und `.java-version` mit der Mindestversion, wenn sie nicht 21 ist. Maven Wrapper (`./mvnw`) und Gradle Wrapper (`./gradlew`) laufen mit diesem JDK. Eine Testmatrix über mehrere JDK-Versionen gehört in die eigene CI des Projekts, die Pipeline baut und testet mit der Mindestversion.
+
+**Maven.** Der Cache umfasst `~/.m2/repository` und `~/.m2/wrapper`, der Schlüssel alle `pom.xml` und die Version des Maven Wrappers. Ändert sich eine `pom.xml` (Versionssprung, Renovate), holt `restore-keys` den vorigen Cache, und Maven lädt nur, was neu ist. Gespeichert wird nur nach einem erfolgreichen Job. Gegen das Rate-Limit von Maven Central (HTTP 429) wiederholt Maven Downloads bis zu 6-mal mit 10 s × Versuch Pause (`MAVEN_OPTS`, für Maven 3.9 und 3.10/4; eigene Werte in `.mvn/maven.config` haben Vorrang), und der Maven Wrapper lädt Maven mit bis zu 10 Versuchen (`WGETRC`). Das gilt für Checks, `install` und `e2e`, nicht für Maven im Docker-Build des Images: Dort braucht das Projekt eigene Einstellungen, z. B. eine `.mvn/wgetrc`.
 
 **Health-Endpunkte** (jede App):
 
@@ -176,10 +220,12 @@ Was der Host danach tut:
 
 [`self-test.yml`](.github/workflows/self-test.yml) prüft jede Änderung:
 
-- **lint:** actionlint, shellcheck, [bats-Tests](tests/host.bats) der Host-Skripte, Schema, Compose-Dateien
+- **lint:** actionlint, shellcheck, [bats-Tests](tests/) der Host-Skripte, der Checks und der Entscheidung, was entfällt ([`tests/scope.bats`](tests/scope.bats)), Schema, Compose-Dateien
 - **delivery:** der echte `delivery.yml` mit der [Demo-App](examples/demo-app): Konfiguration, Checks, Image, Test-Umgebung, E2E
 - **checks-java:** die Checks-Action mit einem [Maven-Projekt](examples/java-app) (Maven Wrapper, JUnit, Enforcer `requireJavaVersion [21,)`): `.java-version` 21 und 25 sowie ohne `.java-version` (Standard 21); ein späterer Schritt im selben Job sieht dasselbe JDK, und mit dem vorinstallierten JDK 17 scheitert der Build am Enforcer
 - **checks-root:** die Checks-Action mit der Demo-App und dem Maven-Projekt als Wurzel des Repos (`working_directory: "."`, in der Action `project/.`, `.` und `./`): Node aus `.nvmrc` bzw. JDK 21 werden erkannt und eingerichtet
+- **checks-skip:** die Checks-Action mit einem Wegwerf-Repo ([`tests/e2e/skip-repo.sh`](tests/e2e/skip-repo.sh)): Bei reinen Doku-Änderungen entfallen die Checks, bei einer Umbenennung nach `docs/`, einer Ausnahme (`except`) und bei Code nicht
+- **checks-verified:** dasselbe Repo mit Nachweisen: Die Checks laufen und laden den Nachweis hoch, derselbe Code-Stand mit geänderter Doku entfällt, neuer Code und eine Umbenennung nach `docs/` laufen wieder
 - **host-e2e:** der Runner als Deploy-Host, für beide Stufen (lokale Registry, SeaweedFS als S3, Test-Secrets): Deploy, kaputtes Image mit automatischem Rollback, manueller Rollback, Backup, Restore, Restore-Test; in der Stufe `kamal` zusätzlich der Nachweis, dass während Deploys und Rollback keine einzige Anfrage fehlschlägt
 - **k3s-e2e:** k3d-Cluster mit Argo CD (gleiche Chart-Version wie die cloud-init-Vorlage) und einem Wegwerf-Deploy-Branch dieses Repos: Deploy, kaputtes Image mit Rückkehr zum letzten guten Stand, zweiter Stand und manueller Rollback (Dauerabfrage ohne einen Fehler), Backup, Restore über den Deploy-Branch, Restore-Test
 
