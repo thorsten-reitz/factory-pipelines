@@ -1,8 +1,13 @@
 # Selbsttest von factory-pipelines. Drei Ebenen:
 #   lint        actionlint, shellcheck, bats (Host-Skripte), Schema und Compose-Dateien
 #   delivery    der echte delivery.yml mit der Demo-App: Konfiguration, Checks, Image, Test-Umgebung, E2E
-#   checks-java die Checks-Action mit einem Maven-Projekt: JDK aus .java-version bzw. Standard 21
+#   checks-java die Checks-Action mit einem Maven-Projekt: JDK aus der Eingabe java-version, aus .java-version
+#               bzw. Standard 21
+#   checks-library  checks.yml (Bibliotheken) mit dem Maven-Projekt und zwei JDK-Versionen
 #   checks-root die Checks-Action mit einem Projekt im Wurzelverzeichnis des Repos (Node und Java)
+#   checks-skip     die Checks-Action entfällt bei reinen Doku-Änderungen, nicht bei Umbenennung nach docs/,
+#                   Ausnahme (except) oder Code
+#   checks-verified die Checks-Action entfällt, wenn ein Nachweis für denselben Code-Stand vorliegt (zwei Jobs)
 #   host-e2e    der Runner als Deploy-Host: Deploy, kaputtes Image mit automatischem Rollback,
 #               manueller Rollback, Backup nach S3 (SeaweedFS), Restore, Restore-Test
 #   java-release-*  die Release-Komponente für Java-Projekte: Skript-Tests, Weg der Veröffentlichung mit
@@ -79,6 +84,7 @@ jobs:
       id-token: write
       issues: write
       pull-requests: write
+      actions: read
     with:
       config: .factory/delivery.json
       working_directory: examples/demo-app
@@ -99,6 +105,10 @@ jobs:
           - case: ohne java-version
             java_version: ""
             expect: "21"
+          - case: Eingabe 25 statt java-version 21
+            java_version: "21"
+            input: "25"
+            expect: "25"
     steps:
       - uses: actions/checkout@v4
       - name: .java-version setzen
@@ -107,9 +117,12 @@ jobs:
         run: |
           f=examples/java-app/.java-version
           if [ -n "$V" ]; then echo "$V" > "$f"; else rm -f "$f"; fi
+      # Werkzeug-Einrichtung prüfen: auch bei reinen Doku-Änderungen nicht überspringen
       - uses: ./actions/checks
         with:
           working-directory: examples/java-app
+          java-version: ${{ matrix.input }}
+          skip-docs-only: "false"
       # Im delivery-Job laufen install und e2e der Test-Umgebung erst nach den Checks: sie brauchen dasselbe JDK
       - name: Späterer Schritt hat dasselbe JDK
         working-directory: examples/java-app
@@ -120,6 +133,7 @@ jobs:
           v=$(java -XshowSettings:properties -version 2>&1 | awk -F' = ' '/java.specification.version/ {print $2}')
           echo "java: $v, JAVA_HOME: $JAVA_HOME"
           [ "$v" = "$EXPECT" ] || { echo "::error::java ist $v, erwartet $EXPECT"; exit 1; }
+          [ "$FACTORY_JAVA_VERSION" = "$EXPECT" ] || { echo "::error::FACTORY_JAVA_VERSION ist $FACTORY_JAVA_VERSION, erwartet $EXPECT"; exit 1; }
           "$JAVA_HOME/bin/java" -version 2>&1 | grep -q "version \"${EXPECT}[.\"]" || { echo "::error::JAVA_HOME zeigt nicht auf JDK $EXPECT"; exit 1; }
           ./mvnw -B -q verify
       - name: Gegenprobe - mit dem vorinstallierten JDK 17 lehnt der Enforcer ab
@@ -131,6 +145,18 @@ jobs:
             echo "::error::Build mit JDK 17 hätte am Enforcer scheitern müssen"; exit 1
           fi
           echo "JDK 17 abgelehnt, wie erwartet"
+
+  # Bibliotheken: checks.yml mit dem Maven-Projekt, je JDK-Version ein Job "Checks (Java X)". Der jdk-Check des
+  # Projekts vergleicht das laufende JDK mit FACTORY_JAVA_VERSION, also mit der Version des Matrix-Zweigs.
+  checks-library:
+    uses: ./.github/workflows/checks.yml
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    with:
+      working_directory: examples/java-app
+      java_versions: "21, 25"
 
   # Projekt im Wurzelverzeichnis des Repos: delivery.yml übergibt dann "project/." (working_directory ".").
   # hashFiles() lehnt Muster mit "."-Segment ab, das darf die Checks-Action nicht treffen.
@@ -172,6 +198,154 @@ jobs:
             java) v=$(java -XshowSettings:properties -version 2>&1 | awk -F' = ' '/java.specification.version/ {print $2}')
                   echo "java: $v"; [ "$v" = 21 ] || { echo "::error::java ist $v, erwartet 21"; exit 1; } ;;
           esac
+
+  # docs-only mit einem Wegwerf-Repo (tests/e2e/skip-repo.sh): Der einzige Check vermerkt nur, dass er lief.
+  checks-skip:
+    name: checks-skip (${{ matrix.case }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { case: docs, expect: docs-only }
+          - { case: rename, expect: "" }
+          - { case: except, expect: "" }
+          - { case: code, expect: "" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: .pipelines
+      - id: repo
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          bash .pipelines/tests/e2e/skip-repo.sh skiprepo init > /dev/null
+          bash .pipelines/tests/e2e/skip-repo.sh skiprepo "$CASE" | tee -a "$GITHUB_OUTPUT"
+      - id: checks
+        uses: ./.pipelines/actions/checks
+        with:
+          working-directory: skiprepo
+          base: ${{ steps.repo.outputs.base }}
+          head: ${{ steps.repo.outputs.head }}
+      - name: Erwartung
+        env:
+          EXPECT: ${{ matrix.expect }}
+          SKIPPED: ${{ steps.checks.outputs.skipped }}
+        run: bash .pipelines/tests/e2e/skip-repo.sh expect "$EXPECT" "$SKIPPED"
+
+  # Nachweis per Fingerabdruck, in zwei Jobs wie zwischen zwei Läufen: Der erste prüft den Ausgangsstand und lädt
+  # den Nachweis hoch. Der zweite baut dasselbe Repo neu auf; derselbe Code-Stand mit anderer Doku entfällt, neuer
+  # Code und eine Umbenennung nach docs/ laufen wieder. Die ID gilt nur für diesen Lauf. Getrennte Jobs, weil die
+  # Artefakt-Liste der API ein frisch hochgeladenes Artefakt nicht sofort überall zeigt: Im selben Job fand die
+  # Suche es Sekunden nach dem Hochladen einmal nicht (dann laufen die Checks, im echten Betrieb harmlos).
+  checks-verified-mark:
+    name: checks-verified (Nachweis)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      VERIFIED_ID: self-test-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      marker: ${{ steps.c1.outputs.marker }}
+      fingerprint: ${{ steps.c1.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: .pipelines
+      - id: init
+        run: bash .pipelines/tests/e2e/skip-repo.sh skiprepo init | tee -a "$GITHUB_OUTPUT"
+      - id: c1
+        uses: ./.pipelines/actions/checks
+        with:
+          working-directory: skiprepo
+          skip-docs-only: "false"
+          verified-id: ${{ env.VERIFIED_ID }}
+          head: ${{ steps.init.outputs.head }}
+      - name: Neuer Code-Stand - Checks gelaufen, Nachweis hochgeladen
+        env:
+          SKIPPED: ${{ steps.c1.outputs.skipped }}
+          MARKER: ${{ steps.c1.outputs.marker }}
+        run: |
+          bash .pipelines/tests/e2e/skip-repo.sh expect "" "$SKIPPED"
+          [ -n "$MARKER" ] || { echo "::error::Kein Nachweis-Name"; exit 1; }
+
+  checks-verified:
+    needs: checks-verified-mark
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      VERIFIED_ID: self-test-${{ github.run_id }}-${{ github.run_attempt }}
+      # Nachweise aus Forks zählen nicht: In einem PR aus einem Fork entfällt nichts
+      EXPECT_VERIFIED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'verified' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: .pipelines
+      - name: 1. Nachweis des ersten Jobs ist über die API abrufbar
+        env:
+          MARKER: ${{ needs.checks-verified-mark.outputs.marker }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ok=0
+          for _ in $(seq 1 30); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$MARKER" --jq '[.artifacts[] | select(.workflow_run.id != null)] | length')
+            if [ "$n" -gt 0 ]; then ok=$((ok + 1)); [ "$ok" -ge 3 ] && { echo "Nachweis $MARKER ist abrufbar"; exit 0; }; else ok=0; fi
+            sleep 2
+          done
+          echo "::error::Nachweis $MARKER nicht gefunden"; exit 1
+      - id: init
+        run: bash .pipelines/tests/e2e/skip-repo.sh skiprepo init | tee -a "$GITHUB_OUTPUT"
+
+      - id: docs
+        run: bash .pipelines/tests/e2e/skip-repo.sh skiprepo docs | tee -a "$GITHUB_OUTPUT"
+      - id: c2
+        uses: ./.pipelines/actions/checks
+        with:
+          working-directory: skiprepo
+          skip-docs-only: "false"
+          verified-id: ${{ env.VERIFIED_ID }}
+          head: ${{ steps.docs.outputs.head }}
+      - name: 2. Nur Doku geändert, derselbe Code-Stand - Checks entfallen
+        env:
+          SKIPPED: ${{ steps.c2.outputs.skipped }}
+          SAME: ${{ needs.checks-verified-mark.outputs.fingerprint == steps.c2.outputs.fingerprint }}
+        run: |
+          [ "$SAME" = true ] || { echo "::error::Fingerabdruck hat sich durch eine Doku-Änderung geändert"; exit 1; }
+          bash .pipelines/tests/e2e/skip-repo.sh expect "$EXPECT_VERIFIED" "$SKIPPED"
+
+      - id: code
+        run: bash .pipelines/tests/e2e/skip-repo.sh skiprepo code | tee -a "$GITHUB_OUTPUT"
+      - id: c3
+        uses: ./.pipelines/actions/checks
+        with:
+          working-directory: skiprepo
+          skip-docs-only: "false"
+          verified-id: ${{ env.VERIFIED_ID }}
+          head: ${{ steps.code.outputs.head }}
+      - name: 3. Code geändert - Checks laufen
+        env:
+          SKIPPED: ${{ steps.c3.outputs.skipped }}
+        run: bash .pipelines/tests/e2e/skip-repo.sh expect "" "$SKIPPED"
+
+      - id: rename
+        run: bash .pipelines/tests/e2e/skip-repo.sh skiprepo rename | tee -a "$GITHUB_OUTPUT"
+      - id: c4
+        uses: ./.pipelines/actions/checks
+        with:
+          working-directory: skiprepo
+          skip-docs-only: "false"
+          verified-id: ${{ env.VERIFIED_ID }}
+          head: ${{ steps.rename.outputs.head }}
+      - name: 4. Code nach docs/ umbenannt - Checks laufen
+        env:
+          SKIPPED: ${{ steps.c4.outputs.skipped }}
+        run: bash .pipelines/tests/e2e/skip-repo.sh expect "" "$SKIPPED"
 
   host-e2e:
     name: host-e2e (${{ matrix.tier }})

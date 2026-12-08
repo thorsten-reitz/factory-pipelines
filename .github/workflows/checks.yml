@@ -1,0 +1,123 @@
+# Einstieg für Bibliotheken und andere Projekte ohne Image und Deploy: nur install und die Checks aus
+# .factory/setup.json, auf Wunsch je JDK-Version ein Job. Aufruf aus dem Projekt (templates/checks.yml):
+#
+#   jobs:
+#     ci:
+#       uses: thorsten-reitz/factory-pipelines/.github/workflows/checks.yml@v0.1.0
+#       with:
+#         java_versions: "21 25"
+#
+# Jobs: "Checks (Java 21)", "Checks (Java 25)" bzw. ohne java_versions ein Job "Checks". Wie in delivery.yml
+# laufen sie immer und melden Erfolg, auch wenn die Checks entfallen (nur Doku geändert, Code-Stand schon
+# geprüft): So taugen sie als Pflicht-Checks. Rechte: contents: read, actions: read, id-token: write
+# (nur der Job, der die Version von factory-pipelines bestimmt; er führt keinen Code des Projekts aus).
+name: checks
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Projektordner im Repo
+        type: string
+        default: "."
+      java_versions:
+        description: 'JDK-Versionen, je eine ein Job, z. B. "21 25". Leer: ein Job mit .java-version bzw. 21'
+        type: string
+        default: ""
+      timeout_minutes:
+        description: Zeitlimit je Checks-Job in Minuten
+        type: number
+        default: 60
+      pipelines_ref:
+        description: "Nur falls kein OIDC-Token verfügbar ist: Commit oder Tag von factory-pipelines"
+        type: string
+        default: ""
+      pipelines_repo:
+        type: string
+        default: thorsten-reitz/factory-pipelines
+
+jobs:
+  setup:
+    name: Vorbereitung
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      pipelines_sha: ${{ steps.ref.outputs.sha }}
+      pipelines_repo: ${{ steps.ref.outputs.repo }}
+      java: ${{ steps.java.outputs.java }}
+    steps:
+      # Wie in delivery.yml: Der Stand dieses Workflows steht im OIDC-Token (job_workflow_sha), damit laden die
+      # Jobs die Actions aus genau der Version, die das Projekt aufruft.
+      - name: Version von factory-pipelines bestimmen
+        id: ref
+        env:
+          FALLBACK_REF: ${{ inputs.pipelines_ref }}
+          DEFAULT_REPO: ${{ inputs.pipelines_repo }}
+        run: |
+          set -euo pipefail
+          sha=""; repo="$DEFAULT_REPO"
+          if [ -z "$FALLBACK_REF" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=factory-pipelines" | jq -r .value)
+            payload=$(printf '%s' "$token" | cut -d. -f2 | tr '_-' '/+')
+            case $(( ${#payload} % 4 )) in 2) payload="$payload==" ;; 3) payload="$payload=" ;; esac
+            claims=$(printf '%s' "$payload" | base64 -d)
+            sha=$(jq -r '.job_workflow_sha // empty' <<<"$claims")
+            wf=$(jq -r '.job_workflow_ref // empty' <<<"$claims")
+            [ -n "$wf" ] && repo="${wf%%/.github/*}"
+          fi
+          [ -n "$sha" ] || sha="$FALLBACK_REF"
+          [ -n "$sha" ] || { echo "::error::Version von factory-pipelines unbekannt: kein OIDC-Token (permissions: id-token: write) und kein pipelines_ref."; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "factory-pipelines: $repo@$sha"
+      - uses: actions/checkout@v4
+        with:
+          path: project
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.ref.outputs.repo }}
+          ref: ${{ steps.ref.outputs.sha }}
+          path: .pipelines
+          persist-credentials: false
+      - name: JDK-Versionen
+        id: java
+        env:
+          VERSIONS: ${{ inputs.java_versions }}
+          DIR: project/${{ inputs.working_directory }}
+        run: .pipelines/actions/config/jdk-matrix.sh all "$VERSIONS" "$DIR" | tee -a "$GITHUB_OUTPUT"
+
+  checks:
+    name: ${{ matrix.java != '' && format('Checks (Java {0})', matrix.java) || 'Checks' }}
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+      # Nachweise früherer Läufe lesen (Artefakte verified-…)
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ${{ fromJSON(needs.setup.outputs.java) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: project
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.setup.outputs.pipelines_repo }}
+          ref: ${{ needs.setup.outputs.pipelines_sha }}
+          path: .pipelines
+          persist-credentials: false
+      - uses: ./.pipelines/actions/checks
+        with:
+          working-directory: project/${{ inputs.working_directory }}
+          java-version: ${{ matrix.java }}
+          verified-id: checks${{ matrix.java != '' && format('-java-{0}', matrix.java) || '' }}
+          verified-context: ${{ needs.setup.outputs.pipelines_sha }}

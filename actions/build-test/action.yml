@@ -15,6 +15,9 @@ inputs:
   registry-token:
     description: "Token für die Registry (GHCR: GITHUB_TOKEN)"
     default: ""
+  test-env:
+    description: "'false': Test-Umgebung und E2E auslassen (derselbe Code-Stand wurde schon geprüft, das Image wird nur gebaut und gepusht)"
+    default: "true"
 outputs:
   ref:
     description: Image-Referenz mit Digest (nur nach Push), z. B. ghcr.io/o/r@sha256:...
@@ -69,7 +72,7 @@ runs:
         ignore-unfixed: true
         exit-code: "1"
     - name: Test-Umgebung und E2E
-      if: steps.vars.outputs.e2e == 'true'
+      if: steps.vars.outputs.e2e == 'true' && inputs.test-env == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:

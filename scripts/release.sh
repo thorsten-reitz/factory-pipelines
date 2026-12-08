@@ -18,29 +18,29 @@ if git rev-parse -q --verify "refs/tags/$V" >/dev/null || [ -n "$(git ls-remote 
   echo "Den Tag $V gibt es schon" >&2; exit 1
 fi
 
-# Stellen, an denen Vorlagen und READMEs die Version nennen: Aufruf der Workflows (delivery.yml, java-release*.yml),
-# Archiv und Ordner der Host-Skripte
-FILES=(templates/delivery.yml README.md)
-for f in templates/java-release.yml java-release/README.md .github/workflows/java-release.yml; do
-  if [ -f "$f" ]; then FILES+=("$f"); fi
-done
+# Stellen, an denen die Version steht: Aufrufe der Workflows (…/.github/workflows/<name>.yml@vX.Y.Z) in den
+# Vorlagen (templates/*.yml), in jedem README.md und in den Kopfkommentaren der Workflows (.github/workflows/*.yml),
+# dazu Archiv und Ordner der Host-Skripte im README. Andere Dokumente, etwa eine Migrationsanleitung für eine
+# bestimmte Version, bleiben, wie sie sind.
+WF='factory-pipelines/\.github/workflows/[A-Za-z0-9_-]+\.yml@'
+mapfile -t CALLS < <(git ls-files -z -- 'templates/*.yml' README.md '*/README.md' '.github/workflows/*.yml' ':!tests/' |
+  xargs -0 -r grep -lE "${WF}v[0-9]" --)
+FILES=("${CALLS[@]}")
+[[ " ${FILES[*]} " == *" README.md "* ]] || FILES+=(README.md)
 VRE="${V//./\\.}"
-# Aufrufe eines Workflows mit einer anderen Version als $V
-stale_calls() {
-  grep -hoE "(delivery|java-release[a-z-]*)\.yml@v[0-9]+\.[0-9]+\.[0-9]+" "${FILES[@]}" | grep -vE "@${VRE}$"
-}
 names_version() {
-  grep -qE "delivery\.yml@${VRE}([^0-9]|$)" templates/delivery.yml &&
-    grep -qE "delivery\.yml@${VRE}([^0-9]|$)" README.md &&
-    grep -qF "refs/tags/$V.tar.gz" README.md &&
-    grep -qF "/opt/factory-pipelines-${V#v}/" README.md &&
-    { [ ! -f templates/java-release.yml ] || grep -qE "java-release\.yml@${VRE}([^0-9]|$)" templates/java-release.yml; } &&
-    ! stale_calls >/dev/null
+  local f
+  for f in "${CALLS[@]}"; do
+    grep -qE "${WF}${VRE}([^0-9]|$)" "$f" || return 1
+    # und keine andere Version mehr
+    if grep -oE "${WF}v[0-9]+\.[0-9]+\.[0-9]+" "$f" | grep -qvE "@${VRE}$"; then return 1; fi
+  done
+  grep -qF "refs/tags/$V.tar.gz" README.md && grep -qF "/opt/factory-pipelines-${V#v}/" README.md
 }
 
 if ! names_version; then
   for f in "${FILES[@]}"; do
-    sed -E -e "s#((delivery|java-release[a-z-]*)\.yml@)v[0-9]+\.[0-9]+\.[0-9]+#\1$V#g" \
+    sed -E -e "s#(${WF})v[0-9]+\.[0-9]+\.[0-9]+#\1$V#g" \
       -e "s#(refs/tags/)v[0-9]+\.[0-9]+\.[0-9]+(\.tar\.gz)#\1$V\2#g" \
       -e "s#(/opt/factory-pipelines-)[0-9]+\.[0-9]+\.[0-9]+/#\1${V#v}/#g" "$f" > "$f.tmp"
     cat "$f.tmp" > "$f"

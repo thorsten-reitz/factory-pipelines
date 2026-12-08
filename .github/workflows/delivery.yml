@@ -8,7 +8,15 @@
 #
 # Ablauf: setup (Konfiguration prüfen) → ci (Checks, Image, Test-Umgebung, E2E, Push) →
 #         staging (automatisch ab main) → production (nach Freigabe an der GitHub-Umgebung).
+#         Mit java_versions daneben checks-jdk: nur die Checks, je weitere JDK-Version ein Job.
+# Bibliotheken ohne Image und Deploy rufen stattdessen checks.yml auf.
 # Manuell (workflow_dispatch im Projekt): action = deploy | rollback | restore.
+#
+# Der Job ci läuft immer und meldet Erfolg, damit er als Pflicht-Check taugt. Im Job entfällt Arbeit:
+#   nur Doku geändert (docs-only)         Checks, Image, Test-Umgebung; kein Push, kein Deploy
+#   Code-Stand schon geprüft (verified)   Checks und Test-Umgebung; das Image wird nur gebaut und gepusht,
+#                                         wenn es deployt werden soll
+# Dafür braucht ci "actions: read": Nachweise früherer Läufe sind Artefakte verified-<fingerprint>-delivery-ci.
 name: delivery
 
 on:
@@ -41,11 +49,22 @@ on:
       pipelines_repo:
         type: string
         default: thorsten-reitz/factory-pipelines
+      ci_timeout_minutes:
+        description: "Zeitlimit der Jobs ci (Checks, Image, Test-Umgebung, E2E) und checks-jdk in Minuten"
+        type: number
+        default: 60
+      java_versions:
+        description: >-
+          JDK-Versionen, mit denen die Checks laufen, z. B. "21 25". Die Version des Projekts (.java-version,
+          sonst 21) prüft der Job ci; jede weitere bekommt einen Job "Checks (Java X)" nur mit den Checks.
+        type: string
+        default: ""
 
 jobs:
   setup:
     name: Konfiguration
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
@@ -59,6 +78,7 @@ jobs:
       staging: ${{ steps.cfg.outputs.staging }}
       production: ${{ steps.cfg.outputs.production }}
       deploy_on_push: ${{ steps.cfg.outputs.deploy_on_push }}
+      java_extra: ${{ steps.java.outputs.java }}
     steps:
       # Ein wiederverwendbarer Workflow kennt seinen eigenen Stand nicht als Kontext. Das OIDC-Token enthält
       # ihn (job_workflow_sha): damit laden alle Jobs die Actions aus genau der Version, die das Projekt aufruft.
@@ -100,17 +120,85 @@ jobs:
         with:
           config: ${{ inputs.config }}
           working-directory: project/${{ inputs.working_directory }}
+      - name: Weitere JDK-Versionen
+        id: java
+        env:
+          VERSIONS: ${{ inputs.java_versions }}
+          DIR: project/${{ inputs.working_directory }}
+        run: .pipelines/actions/config/jdk-matrix.sh extra "$VERSIONS" "$DIR" | tee -a "$GITHUB_OUTPUT"
 
   ci:
     name: Checks, Image, Test-Umgebung
     needs: setup
     if: inputs.action == '' || inputs.action == 'deploy'
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.ci_timeout_minutes }}
     permissions:
       contents: read
       packages: write
+      # Nachweise früherer Läufe lesen (Artefakte verified-…)
+      actions: read
     outputs:
       image_ref: ${{ steps.build.outputs.ref }}
+    env:
+      PUSH_IMAGE: ${{ needs.setup.outputs.deploy_on_push == 'true' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || inputs.action == 'deploy') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: project
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.setup.outputs.pipelines_repo }}
+          ref: ${{ needs.setup.outputs.pipelines_sha }}
+          path: .pipelines
+          persist-credentials: false
+      # Der Nachweis gilt für den ganzen Job: Er wird erst nach Image, Test-Umgebung und E2E hochgeladen.
+      - id: checks
+        uses: ./.pipelines/actions/checks
+        with:
+          working-directory: project/${{ inputs.working_directory }}
+          verified-id: delivery-ci
+          verified-context: ${{ needs.setup.outputs.pipelines_sha }} ${{ inputs.config }}
+          mark-verified: "false"
+      - id: build
+        if: steps.checks.outputs.skipped == '' || (steps.checks.outputs.skipped == 'verified' && env.PUSH_IMAGE == 'true')
+        uses: ./.pipelines/actions/build-test
+        with:
+          working-directory: project/${{ inputs.working_directory }}
+          config: ${{ needs.setup.outputs.config }}
+          image: ${{ needs.setup.outputs.image }}
+          push: ${{ env.PUSH_IMAGE }}
+          test-env: ${{ steps.checks.outputs.skipped == '' }}
+          registry-token: ${{ github.token }}
+      - name: Nachweis hochladen (Code-Stand geprüft)
+        if: steps.checks.outputs.skipped == '' && steps.checks.outputs.marker != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.checks.outputs.marker }}
+          path: ${{ steps.checks.outputs.marker-path }}
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: warn
+
+  # Weitere JDK-Versionen (java_versions): nur die Checks, mit eigenem Nachweis je Version. Deploys warten nicht
+  # darauf, das Image läuft mit der Version des Projekts, die der Job ci prüft.
+  checks-jdk:
+    name: Checks (Java ${{ matrix.java }})
+    needs: setup
+    if: >-
+      needs.setup.outputs.java_extra != '' && needs.setup.outputs.java_extra != '[]' &&
+      (inputs.action == '' || inputs.action == 'deploy')
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.ci_timeout_minutes }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ${{ fromJSON(needs.setup.outputs.java_extra) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,14 +213,9 @@ jobs:
       - uses: ./.pipelines/actions/checks
         with:
           working-directory: project/${{ inputs.working_directory }}
-      - id: build
-        uses: ./.pipelines/actions/build-test
-        with:
-          working-directory: project/${{ inputs.working_directory }}
-          config: ${{ needs.setup.outputs.config }}
-          image: ${{ needs.setup.outputs.image }}
-          push: ${{ needs.setup.outputs.deploy_on_push == 'true' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || inputs.action == 'deploy') }}
-          registry-token: ${{ github.token }}
+          java-version: ${{ matrix.java }}
+          verified-id: delivery-checks-java-${{ matrix.java }}
+          verified-context: ${{ needs.setup.outputs.pipelines_sha }} ${{ inputs.config }}
 
   deploy-staging:
     name: Deploy staging
@@ -142,6 +225,7 @@ jobs:
       ((github.event_name == 'push' && fromJSON(needs.setup.outputs.config).environments.staging.autoDeploy) ||
        (inputs.action == 'deploy' && inputs.environment == 'staging'))
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     environment: staging
     concurrency:
       group: factory-deploy-staging
@@ -187,6 +271,7 @@ jobs:
       (needs.deploy-staging.result == 'success' || needs.deploy-staging.result == 'skipped') &&
       (github.event_name == 'push' || (inputs.action == 'deploy' && inputs.environment == 'production'))
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     environment: production
     concurrency:
       group: factory-deploy-production
@@ -228,6 +313,7 @@ jobs:
     needs: setup
     if: inputs.action == 'rollback' || inputs.action == 'restore'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     environment: ${{ inputs.environment }}
     concurrency:
       group: factory-deploy-${{ inputs.environment }}

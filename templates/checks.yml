@@ -1,0 +1,28 @@
+# .github/workflows/ci.yml in einer Bibliothek (ohne Image und Deploy). Die Logik liegt in factory-pipelines;
+# hier nur der Aufruf. Pflicht-Checks in der Branch-Regel: "ci / Checks (Java 21)" usw. bzw. "ci / Checks".
+# Version anheben: Renovate öffnet dafür einen PR (templates/renovate.json).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  # read: Nachweise früherer Läufe (schon geprüfter Code-Stand) als Artefakte finden
+  actions: read
+  # write: nur für das OIDC-Token, an dem der Workflow seine eigene Version erkennt
+  id-token: write
+
+# Ein neuer Push auf einen PR bricht dessen laufende Prüfung ab; Läufe auf main laufen immer zu Ende.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/checks.yml@v0.3.2
+    with:
+      # JDK-Versionen, je eine ein Job; leer: ein Job mit .java-version bzw. 21
+      java_versions: "21 25"
