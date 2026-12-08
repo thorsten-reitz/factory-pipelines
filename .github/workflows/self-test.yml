@@ -5,6 +5,8 @@
 #   checks-root die Checks-Action mit einem Projekt im Wurzelverzeichnis des Repos (Node und Java)
 #   host-e2e    der Runner als Deploy-Host: Deploy, kaputtes Image mit automatischem Rollback,
 #               manueller Rollback, Backup nach S3 (SeaweedFS), Restore, Restore-Test
+#   java-release-*  die Release-Komponente für Java-Projekte: Skript-Tests, Weg der Veröffentlichung mit
+#               echten Werkzeugen, java-release.yml im Trockenlauf mit dem Beispielprojekt
 name: self-test
 
 on:
@@ -436,3 +438,99 @@ jobs:
       - name: Deploy-Branch löschen
         if: always()
         run: git -C .pipelines push -q origin --delete "$DEPLOY_BRANCH" || true
+
+  # --- Release-Komponente für Java-Projekte (java-release/) ---------------------------------------------
+
+  # Skript-Tests mit GITHUB_ACTIONS=true; skopeo, gpg und javac sind Pflicht (REQUIRE_TOOLS=1), damit kein
+  # Test still übersprungen wird. Echtes skopeo gegen eine Fake-Registry mit klein geschriebenen Headern.
+  java-release-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: skopeo
+        run: command -v skopeo >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q skopeo; }
+      - name: Skript-Tests
+        env:
+          REQUIRE_TOOLS: "1"
+        run: python3 -m unittest discover -v -s java-release/tests -t java-release/tests
+      - name: Schema und Beispiele
+        run: |
+          pipx run --spec "check-jsonschema==0.33.0" check-jsonschema --check-metaschema schema/release.schema.json
+          pipx run --spec "check-jsonschema==0.33.0" check-jsonschema --schemafile schema/release.schema.json \
+            templates/release.example.json examples/java-release/.factory/release.json
+
+  # Der Weg der Veröffentlichung mit echten Werkzeugen: buildx-Image mit SBOM und Provenienz für zwei
+  # Plattformen in einer Registry nur für diesen Job, skopeo, gpg mit Signier-Unterschlüssel; Central Portal
+  # und GitHub-API als Fakes (java-release/tests/test_e2e_publish.py)
+  java-release-publish-path:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      registry:
+        image: registry:3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
+        ports:
+          - 5000:5000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: network=host
+      - name: skopeo
+        run: command -v skopeo >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q skopeo; }
+      - name: Veröffentlichen, Wiederholen, Probelauf
+        env:
+          REQUIRE_TOOLS: "1"
+          E2E_REGISTRY: localhost:5000
+        run: python3 -m unittest -v test_e2e_publish
+        working-directory: java-release/tests
+
+  # Der echte java-release.yml im Trockenlauf mit dem Beispielprojekt (Parent, Bibliothek, lauffähiges JAR,
+  # Image für amd64 und arm64): Checks auf Java 21 und 25, Reproduzierbarkeit, Central-Artefakte, Bundle mit
+  # Wegwerf-Schlüssel, Image gebaut, getestet, gescannt und exportiert, Vorschau der Notizen. Die
+  # Veröffentlichungsstufe ist im Trockenlauf übersprungen, wird aber geladen und gegen die Rechte geprüft.
+  java-release-dry-run:
+    uses: ./.github/workflows/java-release.yml
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+      pull-requests: write
+      actions: read
+    with:
+      working_directory: examples/java-release
+      dry-run: ${{ 'true' }}
+
+  java-release-dry-run-check:
+    name: java-release-dry-run (Ergebnis)
+    needs: java-release-dry-run
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ergebnis der Build-Stufe
+        env:
+          RESULT: ${{ needs.java-release-dry-run.outputs.result }}
+        run: |
+          set -euo pipefail
+          echo "$RESULT" | jq .
+          [ "$(jq -r .mode <<<"$RESULT")" = dry-run ] || { echo "::error::mode ist nicht dry-run"; exit 1; }
+          [ "$(jq -r .version <<<"$RESULT")" = 0.1.0 ] || { echo "::error::Version ist nicht 0.1.0"; exit 1; }
+          [ "$(jq -r '.platforms | keys | join(",")' <<<"$RESULT")" = "linux/amd64,linux/arm64" ] || { echo "::error::Plattformen fehlen"; exit 1; }
+          [ "$(jq -r .central <<<"$RESULT")" = true ] || { echo "::error::central fehlt"; exit 1; }
+          [[ "$(jq -r .digest <<<"$RESULT")" == sha256:* ]] || { echo "::error::kein Digest"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-0.1.0-dry-run-bundle
+          path: bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-0.1.0-files
+          path: files
+      - name: Bundle und Dateien
+        run: |
+          set -euo pipefail
+          listing=$(unzip -l bundle/central-bundle.zip)
+          echo "$listing"
+          grep -q 'greeting-cli-0.1.0-all.jar.asc' <<<"$listing" || { echo "::error::Signatur des lauffähigen JARs fehlt im Bundle"; exit 1; }
+          ls -l files
+          test -f files/greeting-0.1.0.jar && test -f files/greeting-0.1.0.cdx.json && test -f files/CHANGELOG-0.1.0.md

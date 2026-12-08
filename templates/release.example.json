@@ -1,0 +1,30 @@
+{
+  "$schema": "https://raw.githubusercontent.com/thorsten-reitz/factory-pipelines/main/schema/release.schema.json",
+  "name": "example",
+  "java": ["21", "25"],
+  "checks": ["scripts/release/check-something \"$VERSION\""],
+  "central": {
+    "namespace": "org.example",
+    "modules": [
+      { "artifactId": "example-parent", "packaging": "pom" },
+      { "artifactId": "example-core" },
+      { "artifactId": "example-cli", "classifiers": ["all"] }
+    ],
+    "exclude": ["*-tests.jar"]
+  },
+  "jar": {
+    "path": "example-cli/target/example.jar",
+    "asset": "example-{version}.jar",
+    "probe": { "args": ["version"], "expect": "^example {version}\\b" },
+    "sbom": {
+      "command": "./mvnw -B -q -pl example-cli -am org.cyclonedx:cyclonedx-maven-plugin:makeBom",
+      "path": "example-cli/target/example-sbom.json"
+    }
+  },
+  "image": {
+    "name": "ghcr.io/example-org/example",
+    "platforms": ["linux/amd64", "linux/arm64"],
+    "test": "./mvnw -B -q -DskipTests install && scripts/release/test-image \"$IMAGE\" \"$VERSION\" \"$COMMIT\""
+  },
+  "assets": ["scripts/release/extra-tarball \"$VERSION\" \"$ASSETS\""]
+}
