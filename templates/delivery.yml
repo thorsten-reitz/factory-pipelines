@@ -41,7 +41,7 @@ concurrency:
 
 jobs:
   delivery:
-    uses: thorsten-reitz/factory-pipelines/.github/workflows/delivery.yml@v0.3.2
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/delivery.yml@v0.4.0
     with:
       config: .factory/delivery.json
       action: ${{ inputs.action }}

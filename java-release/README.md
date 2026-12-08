@@ -119,7 +119,7 @@ Projekte mit einem Gate zwischen Build und Freigabe rufen die beiden Stufen selb
 ```yaml
 jobs:
   build:
-    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release-build.yml@v0.3.2
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release-build.yml@v0.4.0
     permissions: { contents: read, id-token: write, actions: read, packages: read }
     with:
       dry-run: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.dry-run) || '' }}
@@ -135,7 +135,7 @@ jobs:
   publish:
     needs: [build, performance]
     if: needs.build.outputs.mode != 'dry-run'
-    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release-publish.yml@v0.3.2
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release-publish.yml@v0.4.0
     permissions: { contents: write, packages: write, attestations: write, id-token: write, pull-requests: write }
     with:
       build: ${{ needs.build.outputs.result }}
