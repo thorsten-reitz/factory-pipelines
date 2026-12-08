@@ -135,7 +135,8 @@ runs:
     # 6-mal und wartet 10 s × Versuch, wenn der Server kein Retry-After schickt (Maven 3.9: Resolver 1.9,
     # aether.connector.*; Maven 3.10 und 4: Resolver 2, aether.transport.*). Eigene Werte des Projekts in
     # .mvn/maven.config haben Vorrang. Der Maven Wrapper lädt Maven mit wget und gibt beim ersten Fehler auf:
-    # Die wgetrc lässt wget selbst bis zu 10-mal wiederholen.
+    # Die wgetrc lässt wget selbst bis zu 20-mal versuchen, mit 1, 2, … bis 19 s Pause (gut drei Minuten, wie die
+    # .mvn/wgetrc in off-engine); 10 Versuche in 45 s reichten im Selbsttest nicht.
     - name: Maven-Downloads wiederholen (Rate-Limit von Maven Central)
       if: steps.detect.outputs.java_cache == 'maven'
       shell: bash
@@ -146,7 +147,7 @@ runs:
           opts+=" -Daether.$p.http.retryHandler.count=6 -Daether.$p.http.retryHandler.interval=10000"
         done
         rc="$RUNNER_TEMP/factory-wgetrc"
-        printf '%s\n' "tries = 10" "waitretry = 30" "retry_connrefused = on" "retry_on_http_error = 429,500,502,503,504" > "$rc"
+        printf '%s\n' "tries = 20" "waitretry = 60" "retry_connrefused = on" "retry_on_http_error = 429,500,502,503,504" > "$rc"
         {
           echo "MAVEN_OPTS=${MAVEN_OPTS:+$MAVEN_OPTS }${opts# }"
           echo "WGETRC=$rc"
