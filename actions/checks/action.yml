@@ -5,6 +5,11 @@ description: >-
 inputs:
   working-directory:
     default: project
+  java-version:
+    description: >-
+      JDK-Version für ein Java-Projekt statt .java-version bzw. 21, z. B. für eine Matrix über mehrere Versionen.
+      Die eingerichtete Version steht späteren Schritten und den Checks in FACTORY_JAVA_VERSION zur Verfügung.
+    default: ""
   skip-docs-only:
     description: "'true': Checks überspringen, wenn seit dem Vergleichsstand nur Dokumentation geändert wurde"
     default: "true"
@@ -67,6 +72,7 @@ runs:
       shell: bash
       env:
         WD: ${{ inputs.working-directory }}
+        JAVA_VERSION: ${{ inputs.java-version }}
       run: |
         set -euo pipefail
         d=$(realpath -m --relative-to="$GITHUB_WORKSPACE" "$WD")
@@ -76,8 +82,17 @@ runs:
           has package.json && echo "node=$(has .nvmrc && echo nvmrc || echo lts)"
           has pyproject.toml && echo "uv=true"
           if has pom.xml build.gradle build.gradle.kts; then
-            echo "java=$(has .java-version && echo file || echo default)"
+            if [ -n "$JAVA_VERSION" ]; then
+              [[ $JAVA_VERSION =~ ^[0-9][0-9A-Za-z.+_-]*$ ]] || { echo "::error::java-version: ungültige Version '$JAVA_VERSION'" >&2; exit 1; }
+              v=$JAVA_VERSION; echo "java=version"; echo "java_version=$v"
+            elif has .java-version; then
+              v=$(tr -d '[:space:]' < "$d/.java-version"); echo "java=file"
+            else
+              v=21; echo "java=version"; echo "java_version=$v"
+            fi
             echo "java_cache=$(has pom.xml && echo maven || echo gradle)"
+            # Checks, die die Version kennen müssen (z. B. in einer Matrix), lesen sie aus FACTORY_JAVA_VERSION
+            if [[ $v =~ ^[0-9A-Za-z.+_-]+$ ]]; then echo "FACTORY_JAVA_VERSION=$v" >> "$GITHUB_ENV"; fi
           fi
           if has pom.xml; then
             # Schlüssel des Maven-Caches: alle pom.xml und die Version des Maven Wrappers
@@ -99,8 +114,8 @@ runs:
     - name: uv einrichten
       if: steps.detect.outputs.uv == 'true'
       uses: astral-sh/setup-uv@v6
-    # Java für Maven (pom.xml) und Gradle (build.gradle, build.gradle.kts). Version aus .java-version im
-    # Projekt (wie .nvmrc), sonst 21. setup-java setzt JAVA_HOME und PATH über GITHUB_ENV/GITHUB_PATH:
+    # Java für Maven (pom.xml) und Gradle (build.gradle, build.gradle.kts). Version aus der Eingabe java-version,
+    # sonst aus .java-version im Projekt (wie .nvmrc), sonst 21. setup-java setzt JAVA_HOME und PATH über GITHUB_ENV/GITHUB_PATH:
     # spätere Schritte im selben Job (install und e2e in der Test-Umgebung) laufen mit demselben JDK.
     # Gradle nutzt den Cache von setup-java, Maven einen eigenen (nächster Schritt).
     - name: Java einrichten (.java-version)
@@ -110,12 +125,12 @@ runs:
         distribution: temurin
         java-version-file: ${{ steps.detect.outputs.dir }}/.java-version
         cache: ${{ steps.detect.outputs.java_cache == 'gradle' && 'gradle' || '' }}
-    - name: Java einrichten (21)
-      if: steps.detect.outputs.java == 'default'
+    - name: Java einrichten (Version aus der Eingabe, sonst 21)
+      if: steps.detect.outputs.java == 'version'
       uses: actions/setup-java@v5
       with:
         distribution: temurin
-        java-version: "21"
+        java-version: ${{ steps.detect.outputs.java_version }}
         cache: ${{ steps.detect.outputs.java_cache == 'gradle' && 'gradle' || '' }}
     # Statt "cache: maven" von setup-java, das nur den genauen Schlüssel kennt: Nach einer Änderung an einer
     # pom.xml (Versionssprung, Renovate) holt restore-keys den vorigen Cache, Maven lädt nur, was neu ist, und

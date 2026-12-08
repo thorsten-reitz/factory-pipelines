@@ -1,7 +1,9 @@
 # Selbsttest von factory-pipelines. Drei Ebenen:
 #   lint        actionlint, shellcheck, bats (Host-Skripte), Schema und Compose-Dateien
 #   delivery    der echte delivery.yml mit der Demo-App: Konfiguration, Checks, Image, Test-Umgebung, E2E
-#   checks-java die Checks-Action mit einem Maven-Projekt: JDK aus .java-version bzw. Standard 21
+#   checks-java die Checks-Action mit einem Maven-Projekt: JDK aus der Eingabe java-version, aus .java-version
+#               bzw. Standard 21
+#   checks-library  checks.yml (Bibliotheken) mit dem Maven-Projekt und zwei JDK-Versionen
 #   checks-root die Checks-Action mit einem Projekt im Wurzelverzeichnis des Repos (Node und Java)
 #   checks-skip     die Checks-Action entfällt bei reinen Doku-Änderungen, nicht bei Umbenennung nach docs/,
 #                   Ausnahme (except) oder Code
@@ -101,6 +103,10 @@ jobs:
           - case: ohne java-version
             java_version: ""
             expect: "21"
+          - case: Eingabe 25 statt java-version 21
+            java_version: "21"
+            input: "25"
+            expect: "25"
     steps:
       - uses: actions/checkout@v4
       - name: .java-version setzen
@@ -113,6 +119,7 @@ jobs:
       - uses: ./actions/checks
         with:
           working-directory: examples/java-app
+          java-version: ${{ matrix.input }}
           skip-docs-only: "false"
       # Im delivery-Job laufen install und e2e der Test-Umgebung erst nach den Checks: sie brauchen dasselbe JDK
       - name: Späterer Schritt hat dasselbe JDK
@@ -124,6 +131,7 @@ jobs:
           v=$(java -XshowSettings:properties -version 2>&1 | awk -F' = ' '/java.specification.version/ {print $2}')
           echo "java: $v, JAVA_HOME: $JAVA_HOME"
           [ "$v" = "$EXPECT" ] || { echo "::error::java ist $v, erwartet $EXPECT"; exit 1; }
+          [ "$FACTORY_JAVA_VERSION" = "$EXPECT" ] || { echo "::error::FACTORY_JAVA_VERSION ist $FACTORY_JAVA_VERSION, erwartet $EXPECT"; exit 1; }
           "$JAVA_HOME/bin/java" -version 2>&1 | grep -q "version \"${EXPECT}[.\"]" || { echo "::error::JAVA_HOME zeigt nicht auf JDK $EXPECT"; exit 1; }
           ./mvnw -B -q verify
       - name: Gegenprobe - mit dem vorinstallierten JDK 17 lehnt der Enforcer ab
@@ -135,6 +143,18 @@ jobs:
             echo "::error::Build mit JDK 17 hätte am Enforcer scheitern müssen"; exit 1
           fi
           echo "JDK 17 abgelehnt, wie erwartet"
+
+  # Bibliotheken: checks.yml mit dem Maven-Projekt, je JDK-Version ein Job "Checks (Java X)". Der jdk-Check des
+  # Projekts vergleicht das laufende JDK mit FACTORY_JAVA_VERSION, also mit der Version des Matrix-Zweigs.
+  checks-library:
+    uses: ./.github/workflows/checks.yml
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    with:
+      working_directory: examples/java-app
+      java_versions: "21, 25"
 
   # Projekt im Wurzelverzeichnis des Repos: delivery.yml übergibt dann "project/." (working_directory ".").
   # hashFiles() lehnt Muster mit "."-Segment ab, das darf die Checks-Action nicht treffen.

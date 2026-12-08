@@ -18,19 +18,26 @@ if git rev-parse -q --verify "refs/tags/$V" >/dev/null || [ -n "$(git ls-remote 
   echo "Den Tag $V gibt es schon" >&2; exit 1
 fi
 
-# Stellen, an denen Vorlage und README die Version nennen: Aufruf des Workflows, Archiv und Ordner der Host-Skripte
-FILES=(templates/delivery.yml README.md)
+# Stellen, an denen Vorlagen und README die Version nennen: Aufrufe der Workflows (jede Vorlage in templates/,
+# die einen Workflow von factory-pipelines aufruft, z. B. delivery.yml und checks.yml), Archiv und Ordner der
+# Host-Skripte im README
+WF='factory-pipelines/\.github/workflows/[A-Za-z0-9_-]+\.yml@'
+mapfile -t TEMPLATES < <(grep -lE "${WF}v[0-9]" templates/*.yml)
+FILES=("${TEMPLATES[@]}" README.md)
 VRE="${V//./\\.}"
 names_version() {
-  grep -qE "delivery\.yml@${VRE}([^0-9]|$)" templates/delivery.yml &&
-    grep -qE "delivery\.yml@${VRE}([^0-9]|$)" README.md &&
-    grep -qF "refs/tags/$V.tar.gz" README.md &&
-    grep -qF "/opt/factory-pipelines-${V#v}/" README.md
+  local f
+  for f in "${FILES[@]}"; do
+    grep -qE "${WF}${VRE}([^0-9]|$)" "$f" || return 1
+    # und keine andere Version mehr
+    if grep -oE "${WF}v[0-9]+\.[0-9]+\.[0-9]+" "$f" | grep -qvE "@${VRE}$"; then return 1; fi
+  done
+  grep -qF "refs/tags/$V.tar.gz" README.md && grep -qF "/opt/factory-pipelines-${V#v}/" README.md
 }
 
 if ! names_version; then
   for f in "${FILES[@]}"; do
-    sed -E -e "s#(delivery\.yml@)v[0-9]+\.[0-9]+\.[0-9]+#\1$V#g" \
+    sed -E -e "s#(${WF})v[0-9]+\.[0-9]+\.[0-9]+#\1$V#g" \
       -e "s#(refs/tags/)v[0-9]+\.[0-9]+\.[0-9]+(\.tar\.gz)#\1$V\2#g" \
       -e "s#(/opt/factory-pipelines-)[0-9]+\.[0-9]+\.[0-9]+/#\1${V#v}/#g" "$f" > "$f.tmp"
     cat "$f.tmp" > "$f"

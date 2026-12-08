@@ -69,6 +69,25 @@ Nachweise zählen nur aus Läufen dieses Repos, nicht aus Forks. **Vertrauensgre
 
 **Checks-Action in eigener CI.** [`actions/checks`](actions/checks/action.yml) lässt sich auch einzeln verwenden. docs-only ist dort eingeschaltet (`skip-docs-only`), der Abgleich per Fingerabdruck nur mit `verified-id`. Die ID muss je Job und Matrix-Zweig eindeutig sein (z. B. `checks-java-${{ matrix.java }}`), sonst gilt der Nachweis eines Zweigs für alle. Mit `verified-id` braucht der Job `actions: read`; den Nachweis lädt die Action nach grünen Checks selbst hoch (`mark-verified`). Weitere Eingaben: `verified-context` (geht in den Fingerabdruck ein), `base` und `head` (Vergleichsstand und geprüfter Commit), Ausgaben `skipped` (`docs-only`, `verified` oder leer), `fingerprint`, `marker`.
 
+## Bibliotheken: nur Checks
+
+Projekte ohne Image und Deploy (Bibliotheken, CLIs, Spezifikationen) rufen statt `delivery.yml` den Workflow [`checks.yml`](.github/workflows/checks.yml) auf. Er braucht keine `delivery.json` und keine Schreibrechte, nur `install` und `checks` aus `.factory/setup.json`:
+
+```yaml
+# .github/workflows/ci.yml   (Vorlage: templates/checks.yml)
+jobs:
+  ci:
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/checks.yml@v0.3.2
+    with:
+      java_versions: "21 25"
+```
+
+- Je JDK-Version ein Job „Checks (Java 21)", „Checks (Java 25)"; ohne `java_versions` ein Job „Checks" (Java-Projekte mit `.java-version` bzw. 21). Diese Namen kommen als Pflicht-Checks in die Branch-Regel, mit dem Namen des aufrufenden Jobs davor: `ci / Checks (Java 21)`.
+- Wie in `delivery.yml` entfallen die Checks bei reinen Doku-Änderungen und bei einem schon geprüften Code-Stand, die Jobs melden trotzdem Erfolg ([Was übersprungen wird](#was-übersprungen-wird)). Der Nachweis gilt je JDK-Version.
+- Rechte (Vorlage): `contents: read`, `actions: read` (Nachweise) und `id-token: write`. Das OIDC-Token braucht nur der Job „Vorbereitung", der die Version von factory-pipelines bestimmt; er führt keinen Code des Projekts aus.
+- Eingaben: `working_directory`, `java_versions` (durch Leerzeichen oder Komma getrennt), `timeout_minutes` (je Job, Standard 60).
+- Veröffentlichen (z. B. nach Maven Central) gehört nicht dazu.
+
 ## Ablauf eines Deploys
 
 ```
@@ -134,7 +153,7 @@ Argo-Application (Chart von factory-pipelines  ─▶ argocd/<umgebung>/      �
 | `Dockerfile` | nimmt `ARG GIT_COMMIT` und `ARG APP_VERSION` an und gibt sie über `/health` aus |
 | `deploy/compose.yml` | staging/production, Vorlage: [`templates/compose.yml`](templates/compose.yml). Dienste mit festen Namen: `migrate` (Profil `migrate`, vor dem Umschalten), `seed` (Profil `seed`, nur staging mit `data: "seed"`, idempotent) |
 | `deploy/compose.test.yml` | Test-Umgebung in CI, Vorlage: [`templates/compose.test.yml`](templates/compose.test.yml) |
-| `.github/workflows/delivery.yml` | Aufruf, Vorlage: [`templates/delivery.yml`](templates/delivery.yml) |
+| `.github/workflows/delivery.yml` | Aufruf, Vorlage: [`templates/delivery.yml`](templates/delivery.yml). Bibliotheken: `.github/workflows/ci.yml`, Vorlage [`templates/checks.yml`](templates/checks.yml) |
 | `.github/CODEOWNERS` | Review für `.github/`, `.factory/delivery.json`, `deploy/` |
 
 **Werkzeuge für Checks und E2E.** Vor den Checks richtet die Pipeline anhand der Dateien im Projektordner die passende Laufzeit ein. Sie gilt für den ganzen Job, also auch für `install` und `e2e` in der Test-Umgebung:
@@ -145,7 +164,9 @@ Argo-Application (Chart von factory-pipelines  ─▶ argocd/<umgebung>/      �
 | `pyproject.toml` | uv (`astral-sh/setup-uv`) | Python-Version regelt uv selbst (`requires-python`, `.python-version`) |
 | `pom.xml`, `build.gradle` oder `build.gradle.kts` | JDK Temurin (`actions/setup-java`), Cache für Maven (siehe unten) bzw. Gradle (`setup-java`) | aus `.java-version` (z. B. `21`), sonst 21 |
 
-Java-Projekte brauchen also nur ihre Build-Datei, und `.java-version` mit der Mindestversion, wenn sie nicht 21 ist. Maven Wrapper (`./mvnw`) und Gradle Wrapper (`./gradlew`) laufen mit diesem JDK. Eine Testmatrix über mehrere JDK-Versionen gehört in die eigene CI des Projekts, die Pipeline baut und testet mit der Mindestversion.
+Java-Projekte brauchen also nur ihre Build-Datei, und `.java-version` mit der Mindestversion, wenn sie nicht 21 ist. Maven Wrapper (`./mvnw`) und Gradle Wrapper (`./gradlew`) laufen mit diesem JDK. Image, Test-Umgebung und E2E laufen mit dieser Mindestversion.
+
+**Mehrere JDK-Versionen.** Mit `java_versions` (z. B. `"21 25"`) prüft `delivery.yml` die übrigen Versionen in eigenen Jobs „Checks (Java 25)": `install` und Checks, ohne Image. Die Version des Projekts prüft weiter der Job „Checks, Image, Test-Umgebung", sie bekommt keinen zweiten Job. Deploys warten nicht auf die weiteren Jobs, das Image läuft mit der Mindestversion. Eine eigene CI nur für die JDK-Matrix braucht das Projekt damit nicht mehr. Checks, die die Version kennen müssen, lesen sie aus `FACTORY_JAVA_VERSION` (ohne Pipeline, z. B. lokal: `${FACTORY_JAVA_VERSION:-$(cat .java-version)}`).
 
 **Maven.** Der Cache umfasst `~/.m2/repository` und `~/.m2/wrapper`, der Schlüssel alle `pom.xml` und die Version des Maven Wrappers. Ändert sich eine `pom.xml` (Versionssprung, Renovate), holt `restore-keys` den vorigen Cache, und Maven lädt nur, was neu ist. Gespeichert wird nur nach einem erfolgreichen Job. Gegen das Rate-Limit von Maven Central (HTTP 429) wiederholt Maven Downloads bis zu 6-mal mit 10 s × Versuch Pause (`MAVEN_OPTS`, für Maven 3.9 und 3.10/4; eigene Werte in `.mvn/maven.config` haben Vorrang), und der Maven Wrapper lädt Maven mit bis zu 10 Versuchen (`WGETRC`). Das gilt für Checks, `install` und `e2e`, nicht für Maven im Docker-Build des Images: Dort braucht das Projekt eigene Einstellungen, z. B. eine `.mvn/wgetrc`.
 
@@ -222,8 +243,9 @@ Was der Host danach tut:
 
 - **lint:** actionlint, shellcheck, [bats-Tests](tests/) der Host-Skripte, der Checks und der Entscheidung, was entfällt ([`tests/scope.bats`](tests/scope.bats)), Schema, Compose-Dateien
 - **delivery:** der echte `delivery.yml` mit der [Demo-App](examples/demo-app): Konfiguration, Checks, Image, Test-Umgebung, E2E
-- **checks-java:** die Checks-Action mit einem [Maven-Projekt](examples/java-app) (Maven Wrapper, JUnit, Enforcer `requireJavaVersion [21,)`): `.java-version` 21 und 25 sowie ohne `.java-version` (Standard 21); ein späterer Schritt im selben Job sieht dasselbe JDK, und mit dem vorinstallierten JDK 17 scheitert der Build am Enforcer
+- **checks-java:** die Checks-Action mit einem [Maven-Projekt](examples/java-app) (Maven Wrapper, JUnit, Enforcer `requireJavaVersion [21,)`): `.java-version` 21 und 25, ohne `.java-version` (Standard 21) und die Eingabe `java-version` 25 gegen `.java-version` 21; `FACTORY_JAVA_VERSION` nennt die eingerichtete Version; ein späterer Schritt im selben Job sieht dasselbe JDK, und mit dem vorinstallierten JDK 17 scheitert der Build am Enforcer
 - **checks-root:** die Checks-Action mit der Demo-App und dem Maven-Projekt als Wurzel des Repos (`working_directory: "."`, in der Action `project/.`, `.` und `./`): Node aus `.nvmrc` bzw. JDK 21 werden erkannt und eingerichtet
+- **checks-library:** [`checks.yml`](.github/workflows/checks.yml) mit dem Maven-Projekt und `java_versions: "21, 25"`: zwei Jobs, jeder mit seinem JDK (der `jdk`-Check des Projekts vergleicht mit `FACTORY_JAVA_VERSION`)
 - **checks-skip:** die Checks-Action mit einem Wegwerf-Repo ([`tests/e2e/skip-repo.sh`](tests/e2e/skip-repo.sh)): Bei reinen Doku-Änderungen entfallen die Checks, bei einer Umbenennung nach `docs/`, einer Ausnahme (`except`) und bei Code nicht
 - **checks-verified:** dasselbe Repo mit Nachweisen: Die Checks laufen und laden den Nachweis hoch, derselbe Code-Stand mit geänderter Doku entfällt, neuer Code und eine Umbenennung nach `docs/` laufen wieder
 - **host-e2e:** der Runner als Deploy-Host, für beide Stufen (lokale Registry, SeaweedFS als S3, Test-Secrets): Deploy, kaputtes Image mit automatischem Rollback, manueller Rollback, Backup, Restore, Restore-Test; in der Stufe `kamal` zusätzlich der Nachweis, dass während Deploys und Rollback keine einzige Anfrage fehlschlägt
@@ -233,7 +255,7 @@ Nicht im Selbsttest, erst im Pilotprojekt geprüft: die echte Anbindung an Infis
 
 ## Versionen
 
-`scripts/release.sh vX.Y.Z` läuft in zwei Schritten. Der erste Aufruf stellt Vorlage (`templates/delivery.yml`) und README auf vX.Y.Z um, committet und pusht nach `main`, damit der Tag Vorlagen enthält, die genau ihn aufrufen. Ist der Selbsttest auf diesem Commit grün, setzt derselbe Aufruf den Tag, zieht den Major-Tag (`v0`) nach und legt das Release an; `publish.yml` baut das Backup-Image (`ghcr.io/thorsten-reitz/factory-pipelines/backup:vX.Y.Z`). Projekte pinnen eine genaue Version, Renovate schlägt Updates als PR vor ([`templates/renovate.json`](templates/renovate.json)).
+`scripts/release.sh vX.Y.Z` läuft in zwei Schritten. Der erste Aufruf stellt die Vorlagen, die einen Workflow von factory-pipelines aufrufen (`templates/delivery.yml`, `templates/checks.yml` und jede weitere in `templates/`), und das README auf vX.Y.Z um, committet und pusht nach `main`, damit der Tag Vorlagen enthält, die genau ihn aufrufen. Ist der Selbsttest auf diesem Commit grün, setzt derselbe Aufruf den Tag, zieht den Major-Tag (`v0`) nach und legt das Release an; `publish.yml` baut das Backup-Image (`ghcr.io/thorsten-reitz/factory-pipelines/backup:vX.Y.Z`). Projekte pinnen eine genaue Version, Renovate schlägt Updates als PR vor ([`templates/renovate.json`](templates/renovate.json)).
 
 Der Workflow lädt seine Actions aus genau dem Commit, den das Projekt aufruft (über `job_workflow_sha` im OIDC-Token). Version von Workflow und Actions können so nicht auseinanderlaufen.
 

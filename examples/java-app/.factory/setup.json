@@ -2,7 +2,7 @@
   "language": "de",
   "install": "./mvnw -B -q -DskipTests install",
   "checks": {
-    "jdk": "java -XshowSettings:properties -version 2>&1 | grep -E \"java.specification.version = $(cat .java-version 2>/dev/null || echo 21)$\"",
+    "jdk": "java -XshowSettings:properties -version 2>&1 | grep -E \"java.specification.version = ${FACTORY_JAVA_VERSION:-$(cat .java-version 2>/dev/null || echo 21)}$\"",
     "verify": "./mvnw -B verify"
   }
 }
