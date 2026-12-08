@@ -239,6 +239,24 @@ Was der Host danach tut:
 - Restore: Actions → delivery → Run workflow → `restore`, Umgebung, Snapshot `latest` oder ein Datum (`2026-11-20`, `2026-11-20T14:00`: neuester Stand bis dahin). production braucht die Freigabe an der Umgebung.
 - Das restic-Passwort liegt in Infisical **und** offline. Ohne Offline-Kopie sind die Backups bei Verlust des Infisical-Zugangs wertlos.
 
+## Releases von Java-Projekten
+
+Für Maven-Projekte, die Versionen veröffentlichen (Maven Central, Image in GHCR, lauffähiges JAR, GitHub Release), gibt es die Release-Komponente [`java-release/`](java-release/README.md). Im Projekt liegen nur ein Aufruf und eine Konfiguration:
+
+```yaml
+# .github/workflows/release.yml   (Vorlage: templates/java-release.yml)
+jobs:
+  release:
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release.yml@v0.3.2
+    permissions: { contents: write, packages: write, attestations: write, id-token: write, pull-requests: write, actions: read }
+    with:
+      dry-run: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.dry-run) || '' }}
+      version: ${{ inputs.version }}
+    secrets: inherit
+```
+
+`.factory/release.json` ([Schema](schema/release.schema.json), [Beispiel](templates/release.example.json)) schaltet ein, was veröffentlicht wird, und nennt Module, die Probe des lauffähigen JARs und eigene Checks. Ein Tag `vX.Y.Z` startet das Release: Checks auf allen JDKs, Image einmal gebaut und getestet, Freigabe an der Umgebung `release`, dann wird genau das Getestete veröffentlicht und ein PR auf die nächste SNAPSHOT-Version geöffnet. Ein Tag `vX.Y.Z-rc.N` ist ein Probelauf des ganzen Wegs mit eigenem Image-Namen, ohne etwas auf Maven Central zu veröffentlichen. Wer ein eigenes Gate zwischen Build und Freigabe braucht, ruft die beiden Stufen `java-release-build.yml` und `java-release-publish.yml` selbst auf.
+
 ## Selbsttest
 
 [`self-test.yml`](.github/workflows/self-test.yml) prüft jede Änderung:
@@ -253,7 +271,11 @@ Was der Host danach tut:
 - **host-e2e:** der Runner als Deploy-Host, für beide Stufen (lokale Registry, SeaweedFS als S3, Test-Secrets): Deploy, kaputtes Image mit automatischem Rollback, manueller Rollback, Backup, Restore, Restore-Test; in der Stufe `kamal` zusätzlich der Nachweis, dass während Deploys und Rollback keine einzige Anfrage fehlschlägt
 - **k3s-e2e:** k3d-Cluster mit Argo CD (gleiche Chart-Version wie die cloud-init-Vorlage) und einem Wegwerf-Deploy-Branch dieses Repos: Deploy, kaputtes Image mit Rückkehr zum letzten guten Stand, zweiter Stand und manueller Rollback (Dauerabfrage ohne einen Fehler), Backup, Restore über den Deploy-Branch, Restore-Test
 
-Nicht im Selbsttest, erst im Pilotprojekt geprüft: die echte Anbindung an Infisical (OIDC in Actions, Universal Auth auf dem Host, Operator im Cluster), GHCR-Pull mit Token, Caddy bzw. cert-manager mit echter Domain, die cloud-init-Vorlagen.
+- **java-release-unit:** die Skripte der Release-Komponente mit `GITHUB_ACTIONS=true` (stdout bleibt leer, Annotationen auf stderr), echtes skopeo gegen eine Fake-Registry mit klein geschriebenen Headern, gpg, Schema
+- **java-release-publish-path:** der Weg der Veröffentlichung mit echten Werkzeugen: buildx-Image mit SBOM und Provenienz für zwei Plattformen in einer Registry nur für den Job, Signieren mit einem Unterschlüssel aus `GPG_PRIVATE_KEY`, Central Portal und GitHub-API als Fakes; Release, Wiederholung nach einem Fehler, anderer Digest wird abgelehnt, Probelauf
+- **java-release-dry-run:** der echte `java-release.yml` im Trockenlauf mit einem [Beispielprojekt](examples/java-release) (Parent, Bibliothek, lauffähiges JAR, Image für amd64 und arm64)
+
+Nicht im Selbsttest, erst im Pilotprojekt geprüft: die Veröffentlichungsstufe der Release-Komponente gegen das echte Central Portal und GHCR (dafür der Probelauf), die echte Anbindung an Infisical (OIDC in Actions, Universal Auth auf dem Host, Operator im Cluster), GHCR-Pull mit Token, Caddy bzw. cert-manager mit echter Domain, die cloud-init-Vorlagen.
 
 ## Versionen
 

@@ -1,0 +1,90 @@
+# Release von Java-Projekten: beide Stufen nacheinander. Aufruf aus dem Projekt (Vorlage: templates/java-release.yml):
+#
+#   jobs:
+#     release:
+#       uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release.yml@v0.3.2
+#       permissions: { contents: write, packages: write, attestations: write, id-token: write, pull-requests: write, actions: read }
+#       with:
+#         dry-run: ${{ inputs.dry-run }}
+#         version: ${{ inputs.version }}
+#       secrets: inherit
+#
+# Stufe 1 (java-release-build.yml) baut, testet und prüft; Stufe 2 (java-release-publish.yml) veröffentlicht nach
+# der Freigabe genau das. Ein Trockenlauf endet nach Stufe 1. Eigene Gates zwischen den Stufen: beide Stufen
+# selbst aufrufen (java-release/README.md, "Eigene Gates").
+name: java-release
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        type: string
+        default: .factory/release.json
+      working_directory:
+        type: string
+        default: "."
+      dry-run:
+        description: "'true': Trockenlauf; leer bei Tags"
+        type: string
+        default: ""
+      version:
+        description: Version eines Trockenlaufs
+        type: string
+        default: ""
+      pipelines_ref:
+        type: string
+        default: ""
+      pipelines_repo:
+        type: string
+        default: thorsten-reitz/factory-pipelines
+    secrets:
+      GPG_PRIVATE_KEY:
+        required: false
+      GPG_PASSPHRASE:
+        required: false
+      MAVEN_CENTRAL_USERNAME:
+        required: false
+      MAVEN_CENTRAL_TOKEN:
+        required: false
+      RELEASE_APP_CLIENT_ID:
+        required: false
+      RELEASE_APP_PRIVATE_KEY:
+        required: false
+    outputs:
+      result:
+        value: ${{ jobs.build.outputs.result }}
+
+permissions:
+  contents: read
+
+jobs:
+  # "./" verweist hier auf denselben Commit von factory-pipelines wie dieser Workflow
+  build:
+    uses: ./.github/workflows/java-release-build.yml
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+      packages: read
+    with:
+      config: ${{ inputs.config }}
+      working_directory: ${{ inputs.working_directory }}
+      dry-run: ${{ inputs.dry-run }}
+      version: ${{ inputs.version }}
+      pipelines_ref: ${{ inputs.pipelines_ref }}
+      pipelines_repo: ${{ inputs.pipelines_repo }}
+
+  publish:
+    needs: build
+    if: fromJSON(needs.build.outputs.result).mode != 'dry-run'
+    uses: ./.github/workflows/java-release-publish.yml
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+      pull-requests: write
+    with:
+      build: ${{ needs.build.outputs.result }}
+      pipelines_ref: ${{ inputs.pipelines_ref }}
+    secrets: inherit

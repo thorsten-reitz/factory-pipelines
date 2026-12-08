@@ -104,7 +104,6 @@ EOF
   [ "$status" -eq 2 ]
 }
 
-# Aus PR #7 (Release-Komponente für Java) übernommen: deren Vorlage und README liegen nicht nur in templates/
 @test "Vorlage und README der Release-Komponente für Java ziehen mit" {
   mkdir -p java-release .github/workflows
   cat > templates/java-release.yml <<'YML'

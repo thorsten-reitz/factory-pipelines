@@ -1,0 +1,348 @@
+# Release von Java-Projekten, Stufe 2: nach der Freigabe an der GitHub-Umgebung genau das veröffentlichen,
+# was Stufe 1 gebaut und getestet hat. Eingabe "build" ist die Ausgabe "result" von java-release-build.yml.
+#
+#   Release   (vX.Y.Z):      Maven Central (AUTOMATIC), Image X.Y.Z und X.Y, Attestierungen, GitHub Release,
+#                            dann PR auf die nächste SNAPSHOT-Version
+#   Probelauf (vX.Y.Z-rc.N): Central validiert das Bundle und verwirft es, Image nur unter image.rehearsal,
+#                            GitHub Release als Vorabversion, Snapshot-Änderung berechnet, aber nicht gepusht
+#
+# Jeder Schritt ist wiederholbar ("Re-run failed jobs"): Schon Veröffentlichtes wird erkannt und übersprungen.
+# Secrets nur hier, im Job mit der Umgebung. Doku: java-release/README.md
+name: java-release-publish
+
+on:
+  workflow_call:
+    inputs:
+      build:
+        description: Ausgabe "result" von java-release-build.yml
+        type: string
+        required: true
+      pipelines_ref:
+        description: "Nur falls kein OIDC-Token verfügbar ist: Commit oder Tag von factory-pipelines"
+        type: string
+        default: ""
+    secrets:
+      GPG_PRIVATE_KEY:
+        description: Signier-Unterschlüssel, ASCII-armiert (nur mit central)
+        required: false
+      GPG_PASSPHRASE:
+        required: false
+      MAVEN_CENTRAL_USERNAME:
+        description: Name des Benutzertokens im Central Portal
+        required: false
+      MAVEN_CENTRAL_TOKEN:
+        description: Passwort des Benutzertokens im Central Portal
+        required: false
+      RELEASE_APP_CLIENT_ID:
+        description: GitHub App für den Snapshot-PR, damit seine CI startet (optional)
+        required: false
+      RELEASE_APP_PRIVATE_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Veröffentlichen (nach Freigabe)
+    if: fromJSON(inputs.build).mode == 'release' || fromJSON(inputs.build).mode == 'rehearsal'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # Wartet auf die Freigabe; die Umgebung muss Pflicht-Freigaben haben (geprüft in "Modus und Tag")
+    environment:
+      name: ${{ fromJSON(inputs.build).environment }}
+      url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/v${{ fromJSON(inputs.build).version }}
+    permissions:
+      contents: write      # GitHub Release
+      packages: write      # Image
+      attestations: write
+      id-token: write      # Attestierungen, Version von factory-pipelines
+    env:
+      VERSION: ${{ fromJSON(inputs.build).version }}
+      MODE: ${{ fromJSON(inputs.build).mode }}
+      COMMIT: ${{ fromJSON(inputs.build).commit }}
+      TARGET: ${{ fromJSON(inputs.build).image }}
+      DIGEST: ${{ fromJSON(inputs.build).digest }}
+      PLATFORMS: ${{ toJSON(fromJSON(inputs.build).platforms) }}
+      PROJECT: project/${{ fromJSON(inputs.build).working_directory }}
+      CONFIG: ${{ fromJSON(inputs.build).config }}
+      HAS_APP: ${{ secrets.RELEASE_APP_CLIENT_ID != '' }}
+    steps:
+      - name: Version von factory-pipelines (dieselbe wie in der Build-Stufe)
+        id: ref
+        env:
+          FALLBACK_REF: ${{ inputs.pipelines_ref }}
+          BUILD_SHA: ${{ fromJSON(inputs.build).pipelines_sha }}
+          BUILD_REPO: ${{ fromJSON(inputs.build).pipelines_repo }}
+        run: |
+          set -euo pipefail
+          sha=""; repo="$BUILD_REPO"
+          if [ -z "$FALLBACK_REF" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=factory-pipelines" | jq -r .value)
+            payload=$(printf '%s' "$token" | cut -d. -f2 | tr '_-' '/+')
+            case $(( ${#payload} % 4 )) in 2) payload="$payload==" ;; 3) payload="$payload=" ;; esac
+            claims=$(printf '%s' "$payload" | base64 -d)
+            sha=$(jq -r '.job_workflow_sha // empty' <<<"$claims")
+            wf=$(jq -r '.job_workflow_ref // empty' <<<"$claims")
+            [ -n "$wf" ] && repo="${wf%%/.github/*}"
+          fi
+          [ -n "$sha" ] || sha="${FALLBACK_REF:-$BUILD_SHA}"
+          if [ "$sha" != "$BUILD_SHA" ] || [ "$repo" != "$BUILD_REPO" ]; then
+            echo "::error::Build-Stufe ($BUILD_REPO@$BUILD_SHA) und Veröffentlichung ($repo@$sha) stammen aus verschiedenen Versionen von factory-pipelines; beide Stufen mit derselben Version aufrufen" >&2
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ fromJSON(inputs.build).commit }}
+          path: project
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.ref.outputs.repo }}
+          ref: ${{ steps.ref.outputs.sha }}
+          path: .pipelines
+          persist-credentials: false
+      - name: skopeo
+        if: env.TARGET != ''
+        run: command -v skopeo >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q skopeo; }
+      - name: GitHub App für den Snapshot-PR prüfen
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Vorprüfung (Secrets, Schlüssel, Zugangsdaten, Ziele), bevor etwas hinausgeht
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_TOKEN: ${{ secrets.MAVEN_CENTRAL_TOKEN }}
+          RELEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: python3 .pipelines/java-release/release.py --project "$PROJECT" --config "$CONFIG" preflight "$VERSION" --mode "$MODE" --commit "$COMMIT"
+
+      - name: Central-Artefakte laden
+        if: fromJSON(inputs.build).central
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ fromJSON(inputs.build).version }}-staging
+          path: ${{ runner.temp }}/staging
+      - name: Dateien des GitHub Release laden
+        if: fromJSON(inputs.build).files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ fromJSON(inputs.build).version }}-files
+          path: ${{ runner.temp }}/files
+      - name: Getestetes Image laden
+        if: env.TARGET != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ fromJSON(inputs.build).image_artifact }}
+          path: ${{ runner.temp }}/image
+
+      - name: Maven Central (signieren, prüfen, hochladen)
+        if: fromJSON(inputs.build).central
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_TOKEN: ${{ secrets.MAVEN_CENTRAL_TOKEN }}
+        run: |
+          set -euo pipefail
+          r() { python3 .pipelines/java-release/release.py --project "$PROJECT" --config "$CONFIG" "$@"; }
+          r bundle "$VERSION" --staging "$RUNNER_TEMP/staging" --out "$RUNNER_TEMP/bundle/central-bundle.zip"
+          r central-publish "$VERSION" --bundle "$RUNNER_TEMP/bundle/central-bundle.zip" --mode "$MODE"
+
+      - name: Image per Digest veröffentlichen (kein neuer Build)
+        id: push
+        if: env.TARGET != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          python3 .pipelines/java-release/release.py --project "$PROJECT" --config "$CONFIG" \
+            push-image "$VERSION" --dir "$RUNNER_TEMP/image" --image "$TARGET" --digest "$DIGEST" --mode "$MODE"
+      - name: SBOMs des Images je Plattform
+        id: sboms
+        if: env.TARGET != ''
+        run: |
+          set -euo pipefail
+          for platform in amd64 arm64; do
+            name=$(jq -r --arg p "linux/$platform" '.[$p] // empty' "$RUNNER_TEMP/image/sboms.json")
+            echo "$platform=${name:+$RUNNER_TEMP/image/$name}" >>"$GITHUB_OUTPUT"
+          done
+      # Anmeldung für die Attestierungen in der Registry
+      - name: Anmeldung an der Registry
+        if: env.TARGET != ''
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login "${TARGET%%/*}" -u "$GITHUB_ACTOR" --password-stdin >/dev/null
+      - name: Provenienz des Images
+        if: env.TARGET != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.TARGET }}
+          subject-digest: ${{ env.DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: SBOM des Images (linux/amd64)
+        if: env.TARGET != '' && steps.sboms.outputs.amd64 != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.TARGET }}
+          subject-digest: ${{ fromJSON(inputs.build).platforms['linux/amd64'] }}
+          sbom-path: ${{ steps.sboms.outputs.amd64 }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: SBOM des Images (linux/arm64)
+        if: env.TARGET != '' && steps.sboms.outputs.arm64 != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.TARGET }}
+          subject-digest: ${{ fromJSON(inputs.build).platforms['linux/arm64'] }}
+          sbom-path: ${{ steps.sboms.outputs.arm64 }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Provenienz der Central-Artefakte
+        if: fromJSON(inputs.build).central
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/staging/**/*.jar
+      - name: Provenienz der Dateien des GitHub Release
+        if: fromJSON(inputs.build).files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/files/*
+      - name: SBOM des lauffähigen JARs
+        if: fromJSON(inputs.build).jar_sbom != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/files/${{ fromJSON(inputs.build).jar_asset }}
+          sbom-path: ${{ runner.temp }}/files/${{ fromJSON(inputs.build).jar_sbom }}
+
+      - name: GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FILES: ${{ fromJSON(inputs.build).files && format('{0}/files', runner.temp) || '' }}
+          IMAGE_DIR: ${{ env.TARGET != '' && format('{0}/image', runner.temp) || '' }}
+          MINOR_TAG: ${{ steps.push.outputs.minor-tag || 'none' }}
+        run: |
+          set -euo pipefail
+          r() { python3 .pipelines/java-release/release.py --project "$PROJECT" --config "$CONFIG" "$@"; }
+          r collect-assets --files "$FILES" --image-dir "$IMAGE_DIR" --out "$RUNNER_TEMP/assets"
+          scan=""
+          if [ -f "$RUNNER_TEMP/image/trivy-critical.json" ]; then scan="$RUNNER_TEMP/image/trivy-critical.json"; fi
+          r notes "$VERSION" --mode "$MODE" --out "$RUNNER_TEMP/notes.md" --image "$TARGET" --digest "$DIGEST" \
+            --platforms "$PLATFORMS" --minor-tag "$MINOR_TAG" --scan "$scan" --assets-dir "$RUNNER_TEMP/assets"
+          r github-release "$VERSION" --mode "$MODE" --commit "$COMMIT" --notes "$RUNNER_TEMP/notes.md" --assets-dir "$RUNNER_TEMP/assets"
+          {
+            echo "### GitHub Release v$VERSION"
+            echo
+            echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  next-snapshot:
+    name: PR auf die nächste SNAPSHOT-Version
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      VERSION: ${{ fromJSON(inputs.build).version }}
+      MODE: ${{ fromJSON(inputs.build).mode }}
+      PROJECT: project/${{ fromJSON(inputs.build).working_directory }}
+      CONFIG: ${{ fromJSON(inputs.build).config }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+      # Secrets der Umgebung sieht dieser Job nicht: die App gehört in Repository- oder Organisations-Secrets
+      HAS_APP: ${{ secrets.RELEASE_APP_CLIENT_ID != '' }}
+    steps:
+      # Ein PR mit dem GITHUB_TOKEN startet keine Workflows; mit dem Token einer GitHub App startet seine CI
+      - name: Token der GitHub App
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # Das Token bleibt im Checkout für den Push des Branches
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEFAULT_BRANCH }}
+          path: project
+          token: ${{ steps.app.outputs.token || github.token }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ fromJSON(inputs.build).pipelines_repo }}
+          ref: ${{ fromJSON(inputs.build).pipelines_sha }}
+          path: .pipelines
+          persist-credentials: false
+      - name: POMs auf die nächste SNAPSHOT-Version, Abschnitt Unreleased
+        id: next
+        run: python3 .pipelines/java-release/release.py --project "$PROJECT" --config "$CONFIG" next-snapshot "$VERSION"
+      - name: Probelauf - nur anzeigen
+        if: env.MODE == 'rehearsal'
+        env:
+          NEXT: ${{ steps.next.outputs.next }}
+          TOKEN_SOURCE: ${{ env.HAS_APP == 'true' && 'GitHub App (CI startet)' || 'GITHUB_TOKEN (CI startet erst nach Schließen und wieder Öffnen)' }}
+        working-directory: project
+        run: |
+          {
+            echo "### Snapshot-PR (Probelauf: nicht gepusht)"
+            echo
+            echo "Nächste Version $NEXT, PR würde geöffnet mit: $TOKEN_SOURCE"
+            echo
+            echo '```text'
+            git diff --stat
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Pull Request öffnen
+        if: env.MODE == 'release'
+        working-directory: project
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          NEXT: ${{ steps.next.outputs.next }}
+          MESSAGE: ${{ steps.next.outputs.message }}
+          BRANCH: ${{ steps.next.outputs.branch }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_APP" = true ]; then
+            ci="Opened with the release GitHub App token, so the checks start on their own."
+          else
+            ci="Opened with the workflow's GITHUB_TOKEN, which starts no workflows: close and reopen this pull request to run the checks."
+            echo "::warning::Snapshot-PR mit dem GITHUB_TOKEN geöffnet: zum Start der CI schließen und wieder öffnen (oder RELEASE_APP_CLIENT_ID und RELEASE_APP_PRIVATE_KEY einrichten)" >&2
+          fi
+          body="Released $VERSION. This sets every POM to $NEXT and adds an empty \"Unreleased\" section to the changelog.
+
+          $ci"
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            echo "Branch $BRANCH gibt es schon (Wiederholung)" >&2
+            url=$(gh pr list --head "$BRANCH" --state all --json url -q '.[0].url // empty')
+            if [ -n "$url" ]; then
+              echo "Pull Request: $url" >>"$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          else
+            git switch -c "$BRANCH"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "$MESSAGE"
+            git push origin "$BRANCH"
+          fi
+          if ! url=$(gh pr create --base "$DEFAULT_BRANCH" --head "$BRANCH" --title "$MESSAGE" --body "$body"); then
+            echo "::error::Pull Request nicht geöffnet ('Allow GitHub Actions to create and approve pull requests' an? Rechte der App?). Der Branch $BRANCH ist gepusht: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$BRANCH" >&2
+            exit 1
+          fi
+          echo "Pull Request: $url" >>"$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,27 @@
+{
+  "$schema": "../../../schema/release.schema.json",
+  "name": "greeting",
+  "java": ["21", "25"],
+  "checks": ["test -f CHANGELOG.md"],
+  "central": {
+    "namespace": "org.example.factory",
+    "modules": [
+      { "artifactId": "greeting-parent", "packaging": "pom" },
+      { "artifactId": "greeting-core" },
+      { "artifactId": "greeting-cli", "classifiers": ["all"] }
+    ],
+    "licenseInJars": false
+  },
+  "jar": {
+    "path": "greeting-cli/target/greeting-cli-{version}-all.jar",
+    "asset": "greeting-{version}.jar",
+    "probe": { "args": ["version"], "expect": "^greeting {version}$" },
+    "sbom": { "path": "greeting-cli/target/greeting-cli-{version}-cyclonedx.json" }
+  },
+  "image": {
+    "name": "ghcr.io/thorsten-reitz/factory-pipelines/java-release-example",
+    "platforms": ["linux/amd64", "linux/arm64"],
+    "test": "out=$(docker run --rm \"$IMAGE\" version) && echo \"$out\" && [ \"$out\" = \"greeting $VERSION\" ]"
+  },
+  "assets": ["cp CHANGELOG.md \"$ASSETS/CHANGELOG-$VERSION.md\""]
+}
