@@ -3,7 +3,7 @@
 #
 #   jobs:
 #     ci:
-#       uses: thorsten-reitz/factory-pipelines/.github/workflows/checks.yml@v0.4.0
+#       uses: thorsten-reitz/factory-pipelines/.github/workflows/checks.yml@v0.4.1
 #       with:
 #         java_versions: "21 25"
 #
