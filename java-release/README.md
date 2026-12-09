@@ -58,6 +58,14 @@ Der Workflow-Aufruf braucht diese Rechte (verschachtelte Workflows können nur w
 permissions: { contents: write, packages: write, attestations: write, id-token: write, pull-requests: write, actions: read }
 ```
 
+Die Secrets der GitHub App übergibt der Aufruf **namentlich**, nicht mit `secrets: inherit`: inherit erreicht nur Workflows derselben Organisation oder Enterprise, und factory-pipelines liegt unter einem anderen Konto. Mit inherit kämen sie leer an, und der Snapshot-PR würde mit dem `GITHUB_TOKEN` geöffnet, nur mit einer Warnung. Die Secrets der Umgebung `release` (`GPG_*`, `MAVEN_CENTRAL_*`) liest der Veröffentlichungs-Job dort selbst; sie werden nicht übergeben.
+
+```yaml
+secrets:
+  RELEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+  RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+```
+
 ### Einmalig im Repository
 
 | Was | Wo | Wofür |
@@ -65,7 +73,7 @@ permissions: { contents: write, packages: write, attestations: write, id-token: 
 | Umgebung `release` mit Pflicht-Freigabe (Maintainer), „Deployment branches and tags“: nur Tags `v*` | Settings → Environments | Freigabe vor dem Veröffentlichen. Fehlt sie oder hat sie keine Pflicht-Freigabe, bricht der Lauf vor dem Build ab: GitHub würde sie sonst beim ersten Gebrauch ohne Schutz anlegen |
 | Tag-Regel: Ziel Tags, `refs/tags/v*`, „Restrict updates“ und „Restrict deletions“, **ohne Bypass** | Settings → Rules → Rulesets | Tags werden nie verschoben (Warnung im ersten Job, wenn sie fehlt) |
 | Secrets in der Umgebung `release`: `GPG_PRIVATE_KEY` (nur der Signier-Unterschlüssel: `gpg --armor --export-secret-subkeys <id>!`), `GPG_PASSPHRASE`, `MAVEN_CENTRAL_USERNAME` und `MAVEN_CENTRAL_TOKEN` (Name und Passwort eines Benutzertokens des Central Portal, **zwei** Secrets) | Settings → Environments → release | nur mit `central` |
-| GitHub App mit `contents: write` und `pull-requests: write`, installiert für die Repositories; Secrets `RELEASE_APP_CLIENT_ID` und `RELEASE_APP_PRIVATE_KEY` als **Repository- oder Organisations-Secrets** (nicht in der Umgebung: der Snapshot-Job läuft ohne sie) | Organisation → Settings → Developer settings → GitHub Apps | Der Snapshot-PR wird mit ihrem Token geöffnet, seine CI startet. Ohne App öffnet ihn das `GITHUB_TOKEN`; dann startet die CI erst nach Schließen und wieder Öffnen (der PR sagt das), und „Allow GitHub Actions to create and approve pull requests“ muss an sein |
+| GitHub App mit `contents: write` und `pull-requests: write`, installiert für die Repositories; Secrets `RELEASE_APP_CLIENT_ID` und `RELEASE_APP_PRIVATE_KEY` als **Repository- oder Organisations-Secrets** (nicht in der Umgebung: der Snapshot-Job läuft ohne sie), im Aufruf namentlich übergeben (oben) | Organisation → Settings → Developer settings → GitHub Apps | Der Snapshot-PR wird mit ihrem Token geöffnet, seine CI startet. Ohne App öffnet ihn das `GITHUB_TOKEN`; dann startet die CI erst nach Schließen und wieder Öffnen (der PR sagt das), und „Allow GitHub Actions to create and approve pull requests“ muss an sein |
 | Paket öffentlich machen (nach dem ersten Release) | Organisation → Packages → Package settings | GHCR legt neue Pakete privat an |
 
 ## Konfiguration
@@ -139,7 +147,9 @@ jobs:
     permissions: { contents: write, packages: write, attestations: write, id-token: write, pull-requests: write }
     with:
       build: ${{ needs.build.outputs.result }}
-    secrets: inherit
+    secrets:
+      RELEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 ```
 
 Beide Stufen mit derselben Version aufrufen; die Veröffentlichung prüft das. Das Image-Artefakt enthält `image-oci.tar` (Referenz `image`, alle Plattformen, Digests erhalten), `digest`, `platforms.json` und die SBOMs. Laden in eine Registry: `skopeo copy --all --preserve-digests oci-archive:image-oci.tar:image docker://localhost:5000/app@<digest>`.
@@ -154,6 +164,7 @@ Beide Stufen mit derselben Version aufrufen; die Veröffentlichung prüft das. D
 | off-engine: Secret im Format `name:passwort` | Vorprüfung direkt nach der Freigabe: Format der Secrets, Anmeldung am Portal, Schlüssel importieren und mit der Passphrase eine Testsignatur, Registry lesbar, GitHub App. Alle Probleme auf einmal, bevor etwas hinausgeht |
 | Umgebung und Zugänge fielen erst beim ersten echten Tag auf | Probelauf auf `vX.Y.Z-rc.N` mit eigenem Image-Namen; Umgebung schon im ersten Job geprüft |
 | Snapshot-PR ohne CI | GitHub App; sonst Hinweis in PR, Zusammenfassung und Annotation |
+| Migration der OFF-Repos: die Vorlage übergab die Secrets mit `secrets: inherit`; über die Grenze von Organisation oder Enterprise gibt inherit nichts weiter, die App-Secrets kamen leer an | Vorlage, Wrapper und Doku übergeben die App-Secrets namentlich; die Warnung ohne App nennt das |
 | off-catalogue v0.1.0: Tag mit Admin-Ausnahme verschoben | Fix forward im Runbook; Warnung ohne Tag-Regel oder mit Bypass; Tag muss beim Veröffentlichen noch auf den gebauten Commit zeigen |
 | Bundle nach der Freigabe neu gebaut | Central bekommt die Dateien der Build-Stufe; nach der Freigabe wird nur signiert |
 

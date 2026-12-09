@@ -7,7 +7,12 @@
 #       with:
 #         dry-run: ${{ inputs.dry-run }}
 #         version: ${{ inputs.version }}
-#       secrets: inherit
+#       secrets:
+#         RELEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+#         RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+#
+# Secrets namentlich übergeben: `secrets: inherit` erreicht nur Workflows derselben Organisation oder Enterprise.
+# GPG_* und MAVEN_CENTRAL_* liest der Veröffentlichungs-Job aus der Umgebung "release" des Projekts.
 #
 # Stufe 1 (java-release-build.yml) baut, testet und prüft; Stufe 2 (java-release-publish.yml) veröffentlicht nach
 # der Freigabe genau das. Ein Trockenlauf endet nach Stufe 1. Eigene Gates zwischen den Stufen: beide Stufen
@@ -87,4 +92,11 @@ jobs:
     with:
       build: ${{ needs.build.outputs.result }}
       pipelines_ref: ${{ inputs.pipelines_ref }}
-    secrets: inherit
+    # Namentlich statt inherit: der Lauf gehört dem aufrufenden Projekt, oft in einer anderen Organisation
+    secrets:
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+      MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+      MAVEN_CENTRAL_TOKEN: ${{ secrets.MAVEN_CENTRAL_TOKEN }}
+      RELEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

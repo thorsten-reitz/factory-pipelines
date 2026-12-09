@@ -252,7 +252,10 @@ jobs:
     with:
       dry-run: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.dry-run) || '' }}
       version: ${{ inputs.version }}
-    secrets: inherit
+    # namentlich: `secrets: inherit` erreicht nur Workflows derselben Organisation oder Enterprise
+    secrets:
+      RELEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 ```
 
 `.factory/release.json` ([Schema](schema/release.schema.json), [Beispiel](templates/release.example.json)) schaltet ein, was veröffentlicht wird, und nennt Module, die Probe des lauffähigen JARs und eigene Checks. Ein Tag `vX.Y.Z` startet das Release: Checks auf allen JDKs, Image einmal gebaut und getestet, Freigabe an der Umgebung `release`, dann wird genau das Getestete veröffentlicht und ein PR auf die nächste SNAPSHOT-Version geöffnet. Ein Tag `vX.Y.Z-rc.N` ist ein Probelauf des ganzen Wegs mit eigenem Image-Namen, ohne etwas auf Maven Central zu veröffentlichen. Wer ein eigenes Gate zwischen Build und Freigabe braucht, ruft die beiden Stufen `java-release-build.yml` und `java-release-publish.yml` selbst auf.

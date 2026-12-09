@@ -20,7 +20,10 @@ from .registry import RegistryError, Skopeo
 
 def _secret_format(name: str, value: str) -> str | None:
     if not value:
-        return f"{name} ist leer oder nicht an den Workflow übergeben (secrets: inherit, Secret in der Umgebung oder im Repository)"
+        return (
+            f"{name} ist leer: gehört als Secret in die Umgebung release (ein Repository- oder Organisations-Secret "
+            "muss der Aufruf namentlich übergeben; secrets: inherit reicht nicht über die Grenze der Organisation)"
+        )
     if value != value.strip():
         return f"{name} beginnt oder endet mit Leerraum oder Zeilenumbruch"
     if ":" in value:
@@ -79,10 +82,12 @@ def run(config: dict, mode: str, version: str, commit: str, env: dict[str, str])
     app_key = env.get("RELEASE_APP_PRIVATE_KEY", "")
     if bool(app_id) != bool(app_key):
         problems.append("RELEASE_APP_CLIENT_ID und RELEASE_APP_PRIVATE_KEY nur zusammen setzen (GitHub App für den Snapshot-PR)")
-    elif not app_id and mode == "release":
+    elif not app_id and mode in ("release", "rehearsal"):
+        # Auch im Probelauf: er soll zeigen, ob die App beim echten Release ankommt
         warn(
             "keine GitHub App für den Snapshot-PR (RELEASE_APP_CLIENT_ID, RELEASE_APP_PRIVATE_KEY): der PR wird mit dem "
-            "GITHUB_TOKEN geöffnet, seine CI startet erst nach Schließen und wieder Öffnen"
+            "GITHUB_TOKEN geöffnet, seine CI startet erst nach Schließen und wieder Öffnen. Sind die Secrets gesetzt, "
+            "muss der Aufruf sie namentlich übergeben: secrets: inherit reicht nicht über die Grenze der Organisation"
         )
 
     fail_all(problems, "Vorprüfung fehlgeschlagen, nichts veröffentlicht")
