@@ -71,6 +71,13 @@ class PreflightTest(unittest.TestCase):
         self.assertIn("Vorprüfung fehlgeschlagen, nichts veröffentlicht (5)", result.stderr)
         self.assertEqual(self.central.uploads, [])
 
+    def test_missing_app_warns_in_rehearsal_and_names_the_cause(self):
+        self.github.tags["v1.0.0-rc.1"] = COMMIT
+        result = self.preflight("rehearsal", "1.0.0-rc.1", MAVEN_CENTRAL_USERNAME="user", MAVEN_CENTRAL_TOKEN="secret")
+        self.assertEqual(result.stdout, "")
+        self.assertIn("::warning::keine GitHub App für den Snapshot-PR", result.stderr)
+        self.assertIn("namentlich übergeben: secrets: inherit reicht nicht", result.stderr)
+
     def test_wrong_central_credentials(self):
         result = self.preflight(MAVEN_CENTRAL_USERNAME="user", MAVEN_CENTRAL_TOKEN="wrong")
         self.assertIn("lehnt die Zugangsdaten ab", result.stderr)

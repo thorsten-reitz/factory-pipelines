@@ -13,7 +13,7 @@ Für jedes Repository gilt derselbe Abschluss: PR mit dem Umbau (der Trockenlauf
 ## Für alle drei gleich
 
 - **Einmalig (Mensch):**
-  - GitHub App der Organisation (`contents: write`, `pull-requests: write`), installiert für die drei Repositories; `RELEASE_APP_CLIENT_ID` und `RELEASE_APP_PRIVATE_KEY` als **Organisations-Secrets** für diese Repositories (nicht in der Umgebung `release`). Danach startet die CI des Snapshot-PR von selbst; der Schritt „schließen und wieder öffnen“ fällt aus dem Runbook.
+  - GitHub App der Organisation (`contents: write`, `pull-requests: write`), installiert für die drei Repositories; `RELEASE_APP_CLIENT_ID` und `RELEASE_APP_PRIVATE_KEY` als **Organisations-Secrets** für diese Repositories (nicht in der Umgebung `release`), in `release.yml` namentlich an die Veröffentlichung übergeben (`secrets: inherit` gibt über die Organisationsgrenze zu factory-pipelines nichts weiter). Danach startet die CI des Snapshot-PR von selbst; der Schritt „schließen und wieder öffnen“ fällt aus dem Runbook.
   - Tag-Regel je Repository prüfen: Ziel Tags, `refs/tags/v*`, „Restrict updates“ und „Restrict deletions“, **ohne Bypass** (off-catalogue hat `v0.1.0` mit einer Admin-Ausnahme verschoben). Der erste Job warnt, wenn sie fehlt oder eine Ausnahme hat.
   - Umgebung `release` bleibt, wie sie ist (Pflicht-Freigabe, nur Tags `v*`); bei off-core und off-engine liegen dort schon `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`, `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_TOKEN`.
 - **Im Repository:**
@@ -171,7 +171,10 @@ jobs:
     permissions: { contents: write, packages: write, attestations: write, id-token: write, pull-requests: write }
     with:
       build: ${{ needs.build.outputs.result }}
-    secrets: inherit
+    # namentlich: `secrets: inherit` erreicht nur Workflows derselben Organisation oder Enterprise
+    secrets:
+      RELEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 ```
 
 **Schritte:**

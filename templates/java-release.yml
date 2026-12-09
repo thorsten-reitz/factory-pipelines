@@ -51,5 +51,11 @@ jobs:
     with:
       dry-run: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.dry-run) || '' }}
       version: ${{ inputs.version }}
-    # Secrets der Umgebung "release" (GPG_*, MAVEN_CENTRAL_*) und die der GitHub App (RELEASE_APP_*)
-    secrets: inherit
+    # Namentlich übergeben, nicht mit `secrets: inherit`: inherit erreicht nur Workflows derselben
+    # Organisation oder Enterprise, und factory-pipelines liegt unter einem anderen Konto.
+    # RELEASE_APP_*: Repository- oder Organisations-Secrets der GitHub App für den Snapshot-PR (leer, wenn
+    # nicht gesetzt). GPG_* und MAVEN_CENTRAL_* liegen in der Umgebung "release"; die Veröffentlichung
+    # liest sie dort selbst, sie werden nicht übergeben.
+    secrets:
+      RELEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

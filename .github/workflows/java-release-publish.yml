@@ -322,7 +322,7 @@ jobs:
             ci="Opened with the release GitHub App token, so the checks start on their own."
           else
             ci="Opened with the workflow's GITHUB_TOKEN, which starts no workflows: close and reopen this pull request to run the checks."
-            echo "::warning::Snapshot-PR mit dem GITHUB_TOKEN geöffnet: zum Start der CI schließen und wieder öffnen (oder RELEASE_APP_CLIENT_ID und RELEASE_APP_PRIVATE_KEY einrichten)" >&2
+            echo "::warning::Snapshot-PR mit dem GITHUB_TOKEN geöffnet: zum Start der CI schließen und wieder öffnen (oder RELEASE_APP_CLIENT_ID und RELEASE_APP_PRIVATE_KEY einrichten und im Aufruf namentlich übergeben, nicht mit secrets: inherit)" >&2
           fi
           body="Released $VERSION. This sets every POM to $NEXT and adds an empty \"Unreleased\" section to the changelog.
 
