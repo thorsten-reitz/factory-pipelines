@@ -85,8 +85,8 @@ cmd_render() {
         (if ($parts | length) > 1 and ($p | span) != null then "| *\($p.name | cell) gesamt* | *\($p | span | dur)* | |" else empty end)),
       "| **Gesamt** | **\($total | dur)** | |",
       "",
-      (if ($parts | length) > 1
-       then "Die Teile laufen gleichzeitig. Gesamt ist die Zeit vom Start des ersten bis zum Ende des letzten Teils; ein Teil enthält auch Checkout und Einrichtung der Werkzeuge."
+      (if $total == null then empty
+       elif ($parts | length) > 1 then "Die Teile laufen gleichzeitig. Gesamt ist die Zeit vom Start des ersten bis zum Ende des letzten Teils; ein Teil enthält auch Checkout und Einrichtung der Werkzeuge."
        else "Gesamt enthält auch die Einrichtung der Werkzeuge." end),
       ""'
 }

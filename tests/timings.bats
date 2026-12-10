@@ -131,6 +131,8 @@ ci_timings() {
   echo "$output"
   [[ "$output" == *'| Install und Checks | – | ⏭ entfällt: nur Dokumentation geändert (`docs/**`) |'* ]]
   [[ "$output" == *'| Image, Test-Umgebung, E2E | – | ⏭ entfällt: nur Dokumentation geändert (`docs/**`) |'* ]]
+  [[ "$output" == *'| **Gesamt** | **–** | |'* ]]
+  [[ "$output" != *"gleichzeitig"* ]]
 }
 
 @test "ci: verified ohne Push nennt Fingerabdruck und warum kein Image gebaut wird" {
