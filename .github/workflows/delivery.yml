@@ -21,7 +21,8 @@
 #   Code-Stand schon geprüft (verified)   Checks und Test-Umgebung; das Image wird nur gebaut und gepusht,
 #                                         wenn es deployt werden soll
 # Dafür braucht setup "actions: read": Nachweise früherer Läufe sind Artefakte verified-<fingerprint>-delivery-ci.
-# ci lädt den Nachweis erst hoch, wenn beide Teile grün sind.
+# ci lädt den Nachweis erst hoch, wenn beide Teile grün sind, und schreibt die Tabelle der Zeiten beider Teile in
+# die Zusammenfassung des Laufs (actions/lib/ci-timings.sh).
 name: delivery
 
 on:
@@ -95,6 +96,7 @@ jobs:
       java_extra: ${{ steps.java.outputs.java }}
       push_image: ${{ steps.cfg.outputs.deploy_on_push == 'true' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || inputs.action == 'deploy') }}
       skipped: ${{ steps.scope.outputs.skipped }}
+      reason: ${{ steps.scope.outputs.reason }}
       marker: ${{ steps.scope.outputs.marker }}
       marker_data: ${{ steps.scope.outputs.marker_data }}
     steps:
@@ -169,7 +171,11 @@ jobs:
     timeout-minutes: ${{ inputs.ci_timeout_minutes }}
     permissions:
       contents: read
+    outputs:
+      timings: ${{ steps.timings.outputs.part }}
     steps:
+      - id: t0
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           path: project
@@ -185,6 +191,15 @@ jobs:
           working-directory: project/${{ inputs.working_directory }}
           scope: run
           mark-verified: "false"
+          summary: "false"
+      # Zeilen und Zeiten für die gemeinsame Tabelle im Job ci
+      - name: Zeiten weitergeben
+        id: timings
+        if: always()
+        continue-on-error: true
+        env:
+          START: ${{ steps.t0.outputs.at }}
+        run: echo "part=$(bash .pipelines/actions/lib/timings.sh export "$RUNNER_TEMP/factory-timings/checks" "$START")" >> "$GITHUB_OUTPUT"
 
   # Teil 2: Image bauen, scannen, in der Test-Umgebung mit E2E prüfen, auf Wunsch pushen. Bei verified nur, wenn
   # das Image deployt werden soll, dann ohne Test-Umgebung.
@@ -201,7 +216,10 @@ jobs:
       packages: write
     outputs:
       image_ref: ${{ steps.build.outputs.ref }}
+      timings: ${{ steps.timings.outputs.part }}
     steps:
+      - id: t0
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           path: project
@@ -228,6 +246,14 @@ jobs:
           push: ${{ needs.setup.outputs.push_image }}
           test-env: ${{ needs.setup.outputs.skipped == '' }}
           registry-token: ${{ github.token }}
+          summary: "false"
+      - name: Zeiten weitergeben
+        id: timings
+        if: always()
+        continue-on-error: true
+        env:
+          START: ${{ steps.t0.outputs.at }}
+        run: echo "part=$(bash .pipelines/actions/lib/timings.sh export "$RUNNER_TEMP/factory-timings/build-test" "$START")" >> "$GITHUB_OUTPUT"
 
   # Gesamtergebnis unter dem Namen, den Projekte als Pflicht-Check eingetragen haben. always() statt !cancelled():
   # Auch nach einem Abbruch muss dieser Job laufen und rot melden; übersprungen zählte er als Erfolg.
@@ -249,6 +275,19 @@ jobs:
           ref: ${{ needs.setup.outputs.pipelines_sha }}
           path: .pipelines
           persist-credentials: false
+      # Eine Tabelle mit den Zeiten beider Teile. Ein Fehler dabei ändert das Ergebnis nicht.
+      - name: Zeiten
+        if: always() && needs.setup.result == 'success'
+        continue-on-error: true
+        env:
+          SKIPPED: ${{ needs.setup.outputs.skipped }}
+          REASON: ${{ needs.setup.outputs.reason }}
+          PUSH_IMAGE: ${{ needs.setup.outputs.push_image }}
+          CHECKS: ${{ needs.ci-checks.result }}
+          IMAGE: ${{ needs.ci-image.result }}
+          CHECKS_PART: ${{ needs.ci-checks.outputs.timings }}
+          IMAGE_PART: ${{ needs.ci-image.outputs.timings }}
+        run: bash .pipelines/actions/lib/ci-timings.sh
       - name: Ergebnis der Teile
         id: result
         env:

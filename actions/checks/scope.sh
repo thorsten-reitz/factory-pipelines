@@ -28,7 +28,8 @@
 #                     und Image): run (Checks laufen) | docs-only | verified. Dann kein Fingerabdruck, kein Nachweis
 # Ausgabe (stdout und $GITHUB_OUTPUT): skipped (docs-only | verified | leer), docs_only, fingerprint,
 #   marker und marker_path (Artefakt und Datei des Nachweises, leer ohne VERIFIED_ID), marker_data (Inhalt dieser
-#   Datei, einzeilig: zum Hochladen in einem anderen Job), verified_run
+#   Datei, einzeilig: zum Hochladen in einem anderen Job), verified_run, reason (warum die Checks entfallen, als
+#   Markdown für die Zusammenfassung; leer, wenn sie laufen)
 set -uo pipefail
 export LC_ALL=C
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -37,7 +38,6 @@ DEFAULT_PATHS='["docs/**", "features/**", "*.md"]'
 BASE=${BASE:-}
 HEAD_SHA=${HEAD_SHA:-}
 ID=$(printf '%s' "${VERIFIED_ID:-}" | tr -c 'A-Za-z0-9._-' '-')
-SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -57,13 +57,17 @@ finish() {
   out marker_path "$MARKER_PATH"
   out marker_data "$MARKER_DATA"
   out verified_run "$RUN"
+  local reason=""
   case "$SKIPPED" in
     docs-only)
-      printf '### Checks übersprungen\n\nNur Dokumentation geändert (%s). Der Job meldet trotzdem Erfolg.\n' "$PATTERNS" >>"$SUMMARY" ;;
+      if [ -n "$PATTERNS" ]; then reason="nur Dokumentation geändert ($PATTERNS)"; else reason="nur Dokumentation geändert"; fi ;;
     verified)
-      printf '### Checks übersprungen\n\nDenselben Code-Stand (Fingerabdruck `%s`) hat [Lauf %s](%s/%s/actions/runs/%s) schon geprüft. Der Job meldet trotzdem Erfolg.\n' \
-        "${FP:0:12}" "$RUN" "${GITHUB_SERVER_URL:-https://github.com}" "${GITHUB_REPOSITORY:-}" "$RUN" >>"$SUMMARY" ;;
+      if [ -n "$RUN" ]; then
+        reason=$(printf 'schon geprüft: derselbe Code-Stand (Fingerabdruck `%s`) in [Lauf %s](%s/%s/actions/runs/%s)' \
+          "${FP:0:12}" "$RUN" "${GITHUB_SERVER_URL:-https://github.com}" "${GITHUB_REPOSITORY:-}" "$RUN")
+      else reason="schon geprüft"; fi ;;
   esac
+  out reason "$reason"
   exit 0
 }
 

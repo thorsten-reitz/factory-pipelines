@@ -38,6 +38,11 @@ inputs:
       'true': nur die Werkzeuge einrichten (Node, uv, Java, Maven-Cache), keine Checks, kein Nachweis. Für einen
       Job, der install und e2e in der Test-Umgebung ohne die Checks ausführt.
     default: "false"
+  summary:
+    description: >-
+      'true': Tabelle mit Dauer und Ergebnis je Schritt (Install, jeder Check) in die Zusammenfassung des Laufs.
+      Die Zeilen stehen außerdem in $RUNNER_TEMP/factory-timings/checks/part.json (actions/lib/timings.sh).
+    default: "true"
   head:
     description: Geprüfter Commit, muss ausgecheckt sein
     default: ${{ github.sha }}
@@ -60,6 +65,11 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Zeitmessung starten
+      if: inputs.tools-only != 'true'
+      continue-on-error: true
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../lib/timings.sh" start "$RUNNER_TEMP/factory-timings/checks"
     # Scheitert die Entscheidung selbst, bleiben die Ausgaben leer und alle Checks laufen.
     - name: Umfang bestimmen (nur Doku? schon geprüft?)
       id: scope
@@ -182,10 +192,32 @@ runs:
           echo "WGETRC=$rc"
         } >> "$GITHUB_ENV"
     - name: Checks
+      id: checks
       if: steps.scope.outputs.skipped == '' && inputs.tools-only != 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
+      env:
+        FACTORY_TIMINGS: ${{ runner.temp }}/factory-timings/checks
       run: '"$GITHUB_ACTION_PATH/run-checks.sh"'
+    # Zeiten in die Zusammenfassung. Ein Fehler dabei ändert das Ergebnis nicht (continue-on-error, timings.sh
+    # endet immer mit 0).
+    - name: Zeiten
+      if: always() && inputs.tools-only != 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        OUTCOME: ${{ steps.checks.outcome }}
+        SKIPPED: ${{ steps.scope.outputs.skipped }}
+        REASON: ${{ steps.scope.outputs.reason }}
+        SUMMARY: ${{ inputs.summary }}
+      run: |
+        L="$GITHUB_ACTION_PATH/../lib/timings.sh"
+        skip=""
+        [ -n "$SKIPPED" ] && skip="${REASON:-$SKIPPED}"
+        part=$(bash "$L" part "$RUNNER_TEMP/factory-timings/checks" "Install und Checks" "$OUTCOME" "$skip")
+        if [ "$SUMMARY" = true ] && [ -n "$part" ]; then
+          printf '[%s]' "$part" | bash "$L" render Checks >> "$GITHUB_STEP_SUMMARY" || true
+        fi
     # Nachweis für spätere Läufe desselben Jobs mit demselben Code-Stand. Ein Fehler beim Hochladen lässt die
     # Checks nicht scheitern: Dann läuft der nächste Lauf eben vollständig.
     - name: Nachweis hochladen

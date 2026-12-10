@@ -29,6 +29,8 @@ Damit läuft bei jedem PR und jedem Push auf `main`:
 
 Von Hand (Actions → delivery → Run workflow): `deploy`, `rollback` oder `restore` für staging oder production.
 
+**Zeiten in der Zusammenfassung.** Auf der Seite des Laufs (Summary) steht eine Tabelle „Zeiten: Checks, Image, Test-Umgebung" mit Dauer und Ergebnis je Schritt: Install, jeder Check aus `.factory/setup.json` mit seinem Namen, Image bauen, Sicherheits-Scan, Test-Umgebung, E2E (mit `install`), Push; dazu die Zeit je Teil und als Gesamt die Zeit vom Start des ersten bis zum Ende des letzten Teils. Ein roter Schritt ist markiert, was danach im selben Teil nicht mehr lief, steht als „nicht gelaufen" darin. Ausgelassene Arbeit steht mit Grund darin (nur Doku mit den Mustern, schon geprüft mit Fingerabdruck und Lauf). Jede weitere JDK-Version (`java_versions`) bekommt ihre eigene Tabelle, ebenso jeder Job von [`checks.yml`](#bibliotheken-nur-checks). Ein Fehler beim Schreiben der Tabelle ändert das Ergebnis eines Laufs nie.
+
 Jeder Job hat ein Zeitlimit statt der 360 Minuten von GitHub: Konfiguration 10 Minuten, Checks sowie Image und Test-Umgebung je 60 (Eingabe `ci_timeout_minutes`), Gesamtergebnis 10, Deploy 45, Rollback und Restore 60.
 
 ## Was übersprungen wird
@@ -71,7 +73,7 @@ Nachweise zählen nur aus Läufen dieses Repos, nicht aus Forks. **Vertrauensgre
 
 **`actions: read` beim Aufrufer.** Für die Suche nach Nachweisen braucht der Job „Konfiguration" `actions: read`. Ein wiederverwendbarer Workflow bekommt nie mehr Rechte, als der Aufrufer gewährt, sonst startet der Lauf gar nicht. Wer von einer älteren Version kommt, ergänzt die Zeile in `.github/workflows/delivery.yml` des Projekts ([Vorlage](templates/delivery.yml)).
 
-**Checks-Action in eigener CI.** [`actions/checks`](actions/checks/action.yml) lässt sich auch einzeln verwenden. docs-only ist dort eingeschaltet (`skip-docs-only`), der Abgleich per Fingerabdruck nur mit `verified-id`. Die ID muss je Job und Matrix-Zweig eindeutig sein (z. B. `checks-java-${{ matrix.java }}`), sonst gilt der Nachweis eines Zweigs für alle. Mit `verified-id` braucht der Job `actions: read`; den Nachweis lädt die Action nach grünen Checks selbst hoch (`mark-verified`). Weitere Eingaben: `verified-context` (geht in den Fingerabdruck ein), `base` und `head` (Vergleichsstand und geprüfter Commit), Ausgaben `skipped` (`docs-only`, `verified` oder leer), `fingerprint`, `marker`.
+**Checks-Action in eigener CI.** [`actions/checks`](actions/checks/action.yml) lässt sich auch einzeln verwenden. docs-only ist dort eingeschaltet (`skip-docs-only`), der Abgleich per Fingerabdruck nur mit `verified-id`. Die ID muss je Job und Matrix-Zweig eindeutig sein (z. B. `checks-java-${{ matrix.java }}`), sonst gilt der Nachweis eines Zweigs für alle. Mit `verified-id` braucht der Job `actions: read`; den Nachweis lädt die Action nach grünen Checks selbst hoch (`mark-verified`). Weitere Eingaben: `verified-context` (geht in den Fingerabdruck ein), `base` und `head` (Vergleichsstand und geprüfter Commit), `summary` (Tabelle der Zeiten in die Zusammenfassung, Standard `true`), `scope` (Entscheidung schon getroffen: `run`, `docs-only`, `verified`), `tools-only` (nur Werkzeuge einrichten), Ausgaben `skipped` (`docs-only`, `verified` oder leer), `fingerprint`, `marker`.
 
 ## Bibliotheken: nur Checks
 
@@ -279,7 +281,7 @@ jobs:
 
 [`self-test.yml`](.github/workflows/self-test.yml) prüft jede Änderung:
 
-- **lint:** actionlint, shellcheck, [bats-Tests](tests/) der Host-Skripte, der Checks und der Entscheidung, was entfällt ([`tests/scope.bats`](tests/scope.bats)), Schema, Compose-Dateien
+- **lint:** actionlint, shellcheck, [bats-Tests](tests/) der Host-Skripte, der Checks und der Entscheidung, was entfällt ([`tests/scope.bats`](tests/scope.bats)), des Gesamtergebnisses aus den Teilen ([`tests/ci-result.bats`](tests/ci-result.bats)) und der Tabelle der Zeiten ([`tests/timings.bats`](tests/timings.bats), Zeilen von `run-checks.sh` in [`tests/checks.bats`](tests/checks.bats); auch, dass ein Fehler beim Schreiben das Ergebnis nicht ändert), Schema, Compose-Dateien
 - **delivery:** der echte `delivery.yml` mit der [Demo-App](examples/demo-app): Konfiguration, Checks und gleichzeitig Image, Test-Umgebung, E2E, Nachweis. Danach ein zweiter Aufruf mit demselben Code-Stand: Alles entfällt (verified), der Pflicht-Check ist trotzdem grün. Welches Gesamtergebnis aus welchen Teil-Ergebnissen folgt (beide grün, Checks rot, Image oder E2E rot, abgebrochen, docs-only, verified mit und ohne Push), prüfen die bats-Tests [`tests/ci-result.bats`](tests/ci-result.bats)
 - **checks-java:** die Checks-Action mit einem [Maven-Projekt](examples/java-app) (Maven Wrapper, JUnit, Enforcer `requireJavaVersion [21,)`): `.java-version` 21 und 25, ohne `.java-version` (Standard 21) und die Eingabe `java-version` 25 gegen `.java-version` 21; `FACTORY_JAVA_VERSION` nennt die eingerichtete Version; ein späterer Schritt im selben Job sieht dasselbe JDK, und mit dem vorinstallierten JDK 17 scheitert der Build am Enforcer
 - **checks-root:** die Checks-Action mit der Demo-App und dem Maven-Projekt als Wurzel des Repos (`working_directory: "."`, in der Action `project/.`, `.` und `./`): Node aus `.nvmrc` bzw. JDK 21 werden erkannt und eingerichtet
