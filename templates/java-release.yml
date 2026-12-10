@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   release:
-    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release.yml@v0.4.2
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release.yml@v0.5.0
     permissions:
       contents: write
       packages: write

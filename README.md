@@ -12,7 +12,7 @@ Im Projekt liegen nur ein kurzer Aufruf und eine Konfigurationsdatei:
 # .github/workflows/delivery.yml   (Vorlage: templates/delivery.yml)
 jobs:
   delivery:
-    uses: thorsten-reitz/factory-pipelines/.github/workflows/delivery.yml@v0.4.2
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/delivery.yml@v0.5.0
     with:
       config: .factory/delivery.json
 ```
@@ -83,7 +83,7 @@ Projekte ohne Image und Deploy (Bibliotheken, CLIs, Spezifikationen) rufen statt
 # .github/workflows/ci.yml   (Vorlage: templates/checks.yml)
 jobs:
   ci:
-    uses: thorsten-reitz/factory-pipelines/.github/workflows/checks.yml@v0.4.2
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/checks.yml@v0.5.0
     with:
       java_versions: "21 25"
 ```
@@ -231,8 +231,8 @@ Neuen Server mit [`templates/cloud-init/compose-host.yaml`](templates/cloud-init
 Auf dem **Factory-Server** (dort läuft Caddy schon als Teil der Factory) einmalig:
 
 ```bash
-curl -fsSL https://github.com/thorsten-reitz/factory-pipelines/archive/refs/tags/v0.4.2.tar.gz | tar -xz -C /opt
-/opt/factory-pipelines-0.4.2/host/install.sh --pubkey "ssh-ed25519 AAAA… deploy" \
+curl -fsSL https://github.com/thorsten-reitz/factory-pipelines/archive/refs/tags/v0.5.0.tar.gz | tar -xz -C /opt
+/opt/factory-pipelines-0.5.0/host/install.sh --pubkey "ssh-ed25519 AAAA… deploy" \
   --sites-dir /etc/software-factory/sites.d --caddy-reload true
 ```
 
@@ -264,7 +264,7 @@ Für Maven-Projekte, die Versionen veröffentlichen (Maven Central, Image in GHC
 # .github/workflows/release.yml   (Vorlage: templates/java-release.yml)
 jobs:
   release:
-    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release.yml@v0.4.2
+    uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release.yml@v0.5.0
     permissions: { contents: write, packages: write, attestations: write, id-token: write, pull-requests: write, actions: read }
     with:
       dry-run: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.dry-run) || '' }}
