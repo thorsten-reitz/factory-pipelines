@@ -27,6 +27,17 @@ inputs:
   base:
     description: "Vergleichsstand für docs-only: im PR der Basis-Commit, beim Push der Stand davor"
     default: ${{ github.event.pull_request.base.sha || github.event.before }}
+  scope:
+    description: >-
+      Leer: die Action entscheidet selbst, ob die Checks entfallen. Sonst ist das schon entschieden (delivery.yml
+      entscheidet einmal für Checks und Image): run (Checks laufen), docs-only oder verified (Checks entfallen).
+      Dann bestimmt die Action keinen Fingerabdruck und lädt keinen Nachweis hoch.
+    default: ""
+  tools-only:
+    description: >-
+      'true': nur die Werkzeuge einrichten (Node, uv, Java, Maven-Cache), keine Checks, kein Nachweis. Für einen
+      Job, der install und e2e in der Test-Umgebung ohne die Checks ausführt.
+    default: "false"
   head:
     description: Geprüfter Commit, muss ausgecheckt sein
     default: ${{ github.sha }}
@@ -52,6 +63,7 @@ runs:
     # Scheitert die Entscheidung selbst, bleiben die Ausgaben leer und alle Checks laufen.
     - name: Umfang bestimmen (nur Doku? schon geprüft?)
       id: scope
+      if: inputs.tools-only != 'true'
       continue-on-error: true
       shell: bash
       working-directory: ${{ inputs.working-directory }}
@@ -62,6 +74,7 @@ runs:
         VERIFIED_ID: ${{ inputs.verified-id }}
         VERIFIED_CONTEXT: ${{ inputs.verified-context }}
         GH_TOKEN: ${{ inputs.github-token }}
+        SCOPE: ${{ inputs.scope }}
       run: '"$GITHUB_ACTION_PATH/scope.sh"'
     # Welche Werkzeuge das Projekt braucht, entscheiden die Dateien im Projektordner. Geprüft wird in bash
     # statt mit hashFiles(): dessen Muster dürfen keine Segmente "." oder ".." enthalten, und ein Projekt im
@@ -169,14 +182,14 @@ runs:
           echo "WGETRC=$rc"
         } >> "$GITHUB_ENV"
     - name: Checks
-      if: steps.scope.outputs.skipped == ''
+      if: steps.scope.outputs.skipped == '' && inputs.tools-only != 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: '"$GITHUB_ACTION_PATH/run-checks.sh"'
     # Nachweis für spätere Läufe desselben Jobs mit demselben Code-Stand. Ein Fehler beim Hochladen lässt die
     # Checks nicht scheitern: Dann läuft der nächste Lauf eben vollständig.
     - name: Nachweis hochladen
-      if: inputs.mark-verified == 'true' && steps.scope.outputs.skipped == '' && steps.scope.outputs.marker != ''
+      if: inputs.mark-verified == 'true' && inputs.tools-only != 'true' && steps.scope.outputs.skipped == '' && steps.scope.outputs.marker != ''
       continue-on-error: true
       uses: actions/upload-artifact@v4
       with:

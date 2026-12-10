@@ -1,6 +1,8 @@
 # Selbsttest von factory-pipelines. Drei Ebenen:
 #   lint        actionlint, shellcheck, bats (Host-Skripte), Schema und Compose-Dateien
-#   delivery    der echte delivery.yml mit der Demo-App: Konfiguration, Checks, Image, Test-Umgebung, E2E
+#   delivery    der echte delivery.yml mit der Demo-App: Konfiguration, Checks und gleichzeitig Image,
+#               Test-Umgebung, E2E; danach ein zweiter Aufruf mit demselben Code-Stand, in dem alles entfällt
+#               (verified) und der Pflicht-Check trotzdem grün ist
 #   checks-java die Checks-Action mit einem Maven-Projekt: JDK aus der Eingabe java-version, aus .java-version
 #               bzw. Standard 21
 #   checks-library  checks.yml (Bibliotheken) mit dem Maven-Projekt und zwei JDK-Versionen
@@ -89,6 +91,72 @@ jobs:
       config: .factory/delivery.json
       working_directory: examples/demo-app
 
+  # Wartet, bis der Nachweis des ersten Aufrufs über die API auffindbar ist (wie bei checks-verified: Die
+  # Artefakt-Liste zeigt ein frisch hochgeladenes Artefakt nicht sofort überall).
+  delivery-proof:
+    needs: delivery
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Nachweis des ersten Aufrufs ist abrufbar
+        env:
+          FIRST: ${{ needs.delivery.outputs.skipped }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          # Schon der erste Aufruf war verified (z. B. Push nach main nach dem PR): Dann gibt es einen älteren Nachweis
+          [ "$FIRST" = verified ] && { echo "Erster Aufruf: verified, kein neuer Nachweis nötig"; exit 0; }
+          name=""
+          for _ in $(seq 1 30); do
+            name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+              --jq '[.artifacts[].name | select(test("^verified-[0-9a-f]+-delivery-ci$"))] | first // empty')
+            [ -n "$name" ] && break
+            sleep 2
+          done
+          [ -n "$name" ] || { echo "::error::Der erste Aufruf hat keinen Nachweis verified-…-delivery-ci hochgeladen"; exit 1; }
+          echo "Nachweis: $name"
+          ok=0
+          for _ in $(seq 1 30); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" --jq '[.artifacts[] | select(.workflow_run.id != null)] | length')
+            if [ "$n" -gt 0 ]; then ok=$((ok + 1)); [ "$ok" -ge 3 ] && exit 0; else ok=0; fi
+            sleep 2
+          done
+          echo "::error::Nachweis $name über die API nicht gefunden"; exit 1
+
+  # Derselbe Code-Stand noch einmal: Checks, Image, Test-Umgebung entfallen (verified, im PR kein Push), der Job
+  # "Checks, Image, Test-Umgebung" meldet trotzdem Erfolg.
+  delivery-verified:
+    needs: delivery-proof
+    uses: ./.github/workflows/delivery.yml
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      issues: write
+      pull-requests: write
+      actions: read
+    with:
+      config: .factory/delivery.json
+      working_directory: examples/demo-app
+
+  delivery-verified-check:
+    name: delivery (Erwartung)
+    needs: [delivery, delivery-verified]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          FIRST: ${{ needs.delivery.outputs.skipped }}
+          SECOND: ${{ needs.delivery-verified.outputs.skipped }}
+          # Nachweise aus Forks zählen nicht: In einem PR aus einem Fork läuft auch der zweite Aufruf vollständig
+          EXPECT: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'verified' || '' }}
+        run: |
+          echo "erster Aufruf: '${FIRST}', zweiter: '${SECOND}', erwartet: '${EXPECT}'"
+          case "$FIRST" in "" | verified) ;; *) echo "::error::Erster Aufruf: unerwartet '$FIRST'"; exit 1 ;; esac
+          [ "$SECOND" = "$EXPECT" ] || { echo "::error::Zweiter Aufruf: '$SECOND', erwartet '$EXPECT'"; exit 1; }
+
   checks-java:
     name: checks-java (${{ matrix.case }})
     runs-on: ubuntu-latest
@@ -123,7 +191,8 @@ jobs:
           working-directory: examples/java-app
           java-version: ${{ matrix.input }}
           skip-docs-only: "false"
-      # Im delivery-Job laufen install und e2e der Test-Umgebung erst nach den Checks: sie brauchen dasselbe JDK
+      # install und e2e der Test-Umgebung brauchen dasselbe JDK wie die Checks; in delivery.yml richtet der Job
+      # "Image, Test-Umgebung, E2E" es mit dieser Action ein (tools-only)
       - name: Späterer Schritt hat dasselbe JDK
         working-directory: examples/java-app
         env:
