@@ -444,6 +444,8 @@ jobs:
           IMAGE: ${{ needs.prepare.outputs.image-name }}
           DIGEST: ${{ needs.image.outputs.digest }}
           PLATFORMS: ${{ needs.image.outputs.platforms }}
+          # Signer der Attestierungen ist der Release-Workflow in factory-pipelines, nicht das Projekt
+          PIPELINES_REPO: ${{ needs.prepare.outputs.pipelines_repo }}
         run: |
           set -euo pipefail
           r() { python3 .pipelines/java-release/release.py --project "$PROJECT" --config "$CONFIG" "$@"; }
@@ -451,7 +453,7 @@ jobs:
           scan=""
           if [ -f "$RUNNER_TEMP/image/trivy-critical.json" ]; then scan="$RUNNER_TEMP/image/trivy-critical.json"; fi
           r notes "$VERSION" --mode dry-run --out "$RUNNER_TEMP/notes.md" --image "$IMAGE" --digest "$DIGEST" \
-            --platforms "$PLATFORMS" --scan "$scan" --assets-dir "$RUNNER_TEMP/assets"
+            --platforms "$PLATFORMS" --scan "$scan" --assets-dir "$RUNNER_TEMP/assets" --signer-repo "$PIPELINES_REPO"
           {
             echo "### Trockenlauf $VERSION: nichts veröffentlicht"
             echo

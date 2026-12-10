@@ -51,26 +51,71 @@ def environment_problems(gh: GitHub, name: str) -> list[str]:
     return []
 
 
-def tag_rules_check(gh: GitHub) -> None:
-    """Warnung, wenn keine Tag-Regel ohne Ausnahme vX.Y.Z-Tags vor Verschieben und Löschen schützt."""
+def ref_pattern(pattern: str) -> re.Pattern[str]:
+    """Muster eines Regelsatzes (fnmatch wie bei GitHub): '*' ohne '/', '**' auch über '/', '?' ein Zeichen."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return re.compile(out + r"\Z")
+
+
+def _ruleset_covers(ruleset: dict, ref: str) -> bool:
+    condition = (ruleset.get("conditions") or {}).get("ref_name") or {}
+
+    def matches(pattern: str) -> bool:
+        if pattern == "~ALL":
+            return True
+        if pattern.startswith("~"):  # ~DEFAULT_BRANCH gilt nur für Branches
+            return False
+        return bool(ref_pattern(pattern).match(ref))
+
+    return any(matches(p) for p in condition.get("include") or []) and not any(
+        matches(p) for p in condition.get("exclude") or []
+    )
+
+
+def _protects(types: set) -> bool:
+    return "deletion" in types and bool(types & {"update", "non_fast_forward"})
+
+
+def tag_rules_check(gh: GitHub, tag: str = "v1.0.0") -> None:
+    """Warnung, wenn keine aktive Tag-Regel ohne Ausnahme den Tag vor Verschieben und Löschen schützt
+    (ohne Tag, etwa im Befehl `environment`: ein beispielhafter Release-Tag).
+
+    Alle Regelsätze zählen, ihre Regeln addieren sich (wie bei GitHub); die Reihenfolge der API spielt keine Rolle.
+    Muster werden gegen den Tag selbst geprüft, mit include und exclude."""
     try:
         rulesets = gh.rulesets()
     except GitHubError as error:
         notice(f"Regelsätze nicht lesbar ({error}); Tag-Schutz nicht geprüft")
         return
-    for ruleset in rulesets:
-        if ruleset.get("target") != "tag" or ruleset.get("enforcement") != "active":
-            continue
-        include = ((ruleset.get("conditions") or {}).get("ref_name") or {}).get("include") or []
-        if not any(pattern in ("~ALL", "refs/tags/v*", "refs/tags/v*.*.*") for pattern in include):
-            continue
-        types = {rule.get("type") for rule in ruleset.get("rules") or []}
-        if {"deletion", "update"} <= types or {"deletion", "non_fast_forward"} <= types:
-            if ruleset.get("bypass_actors"):
-                warn(f"Tag-Regel '{ruleset.get('name')}' hat Ausnahmen (bypass); Release-Tags sollen sich nie verschieben lassen")
-            return
+    ref = f"refs/tags/{tag}"
+    covering = [
+        r for r in rulesets
+        if r.get("target") == "tag" and r.get("enforcement") == "active" and _ruleset_covers(r, ref)
+    ]
+
+    def types(selection: list[dict]) -> set:
+        return {rule.get("type") for r in selection for rule in r.get("rules") or []}
+
+    strict = [r for r in covering if not r.get("bypass_actors")]
+    if _protects(types(strict)):
+        info(f"Tag-Schutz: {tag} lässt sich nicht verschieben oder löschen ({', '.join(repr(r.get('name')) for r in strict)})")
+        return
+    if _protects(types(covering)):
+        loose = [f"'{r.get('name')}'" for r in covering if r.get("bypass_actors")]
+        which = f"Tag-Regel {loose[0]} hat" if len(loose) == 1 else f"Tag-Regeln {', '.join(loose)} haben"
+        warn(f"{which} Ausnahmen (bypass), und keine Regel ohne Ausnahme schützt {tag}; Release-Tags sollen sich nie verschieben lassen")
+        return
     warn(
-        "keine aktive Tag-Regel gefunden, die Tags v* vor Verschieben und Löschen schützt "
+        f"keine aktive Tag-Regel gefunden, die {tag} vor Verschieben und Löschen schützt "
         "(Settings → Rules → Rulesets: Ziel Tags, refs/tags/v*, 'Restrict updates' und 'Restrict deletions', ohne Bypass)"
     )
 
@@ -154,7 +199,7 @@ def resolve(config: dict, root: Path, env: dict[str, str] | None = None) -> dict
         problems += environment_problems(gh, config["environment"])
         if problems:
             fail(f"{'Release' if mode == 'release' else 'Probelauf'} {version} abgebrochen, bevor etwas gebaut ist ({len(problems)}):\n  - " + "\n  - ".join(problems))
-        tag_rules_check(gh)
+        tag_rules_check(gh, f"v{version}")
 
     image = config.get("image")
     target = ""

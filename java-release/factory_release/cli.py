@@ -361,6 +361,7 @@ def cmd_notes(ctx: Context, args: argparse.Namespace) -> None:
         minor_tag=args.minor_tag,
         scan=Path(args.scan) if args.scan else None,
         assets=assets,
+        signer_repo=args.signer_repo or None,
     )
     Path(args.out).write_text(text, encoding="utf-8")
     info(f"Notizen: {args.out}")
@@ -466,7 +467,7 @@ def parser() -> argparse.ArgumentParser:
     add("notes", cmd_notes, version, mode, (("--out",), {"required": True}), (("--image",), {"default": ""}),
         (("--digest",), {"default": ""}), (("--platforms",), {"default": ""}),
         (("--minor-tag",), {"choices": ["move", "keep", "none"], "default": "none"}), (("--scan",), {"default": ""}),
-        (("--assets-dir",), {"default": ""}))
+        (("--assets-dir",), {"default": ""}), (("--signer-repo",), {"default": ""}))
     add("github-release", cmd_github_release, version, mode, (("--commit",), {"required": True}),
         (("--notes",), {"required": True}), (("--assets-dir",), {"required": True}))
     add("next-snapshot", cmd_next_snapshot, version)
