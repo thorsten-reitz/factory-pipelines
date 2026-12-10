@@ -6,17 +6,23 @@
 #       with:
 #         config: .factory/delivery.json
 #
-# Ablauf: setup (Konfiguration prüfen) → ci (Checks, Image, Test-Umgebung, E2E, Push) →
-#         staging (automatisch ab main) → production (nach Freigabe an der GitHub-Umgebung).
-#         Mit java_versions daneben checks-jdk: nur die Checks, je weitere JDK-Version ein Job.
+# Ablauf: setup (Konfiguration prüfen, entscheiden, was entfällt) →
+#         gleichzeitig ci-checks (install, Checks) und ci-image (Image, Scan, Test-Umgebung, E2E, Push) →
+#         ci (Gesamtergebnis, Nachweis) → staging (automatisch ab main) → production (nach Freigabe an der
+#         GitHub-Umgebung). Mit java_versions daneben checks-jdk: nur die Checks, je weitere JDK-Version ein Job.
 # Bibliotheken ohne Image und Deploy rufen stattdessen checks.yml auf.
 # Manuell (workflow_dispatch im Projekt): action = deploy | rollback | restore.
 #
-# Der Job ci läuft immer und meldet Erfolg, damit er als Pflicht-Check taugt. Im Job entfällt Arbeit:
+# Der Job ci ("Checks, Image, Test-Umgebung") ist der Pflicht-Check der Projekte. Er läuft immer (auch wenn ein
+# Teil rot oder abgebrochen ist) und ist nur grün, wenn jeder Teil, der laufen musste, grün ist: Ein übersprungener
+# Job zählt bei GitHub als Erfolg, deshalb prüft ci die Ergebnisse der Teile selbst (actions/lib/ci-result.sh).
+# Was entfällt, entscheidet setup einmal für beide Teile:
 #   nur Doku geändert (docs-only)         Checks, Image, Test-Umgebung; kein Push, kein Deploy
 #   Code-Stand schon geprüft (verified)   Checks und Test-Umgebung; das Image wird nur gebaut und gepusht,
 #                                         wenn es deployt werden soll
-# Dafür braucht ci "actions: read": Nachweise früherer Läufe sind Artefakte verified-<fingerprint>-delivery-ci.
+# Dafür braucht setup "actions: read": Nachweise früherer Läufe sind Artefakte verified-<fingerprint>-delivery-ci.
+# ci lädt den Nachweis erst hoch, wenn beide Teile grün sind, und schreibt die Tabelle der Zeiten beider Teile in
+# die Zusammenfassung des Laufs (actions/lib/ci-timings.sh).
 name: delivery
 
 on:
@@ -59,6 +65,13 @@ on:
           sonst 21) prüft der Job ci; jede weitere bekommt einen Job "Checks (Java X)" nur mit den Checks.
         type: string
         default: ""
+    outputs:
+      skipped:
+        description: "Was entfallen ist: docs-only, verified oder leer (alles gelaufen)"
+        value: ${{ jobs.setup.outputs.skipped }}
+      image_ref:
+        description: Image-Referenz mit Digest, wenn das Image gepusht wurde
+        value: ${{ jobs.ci.outputs.image_ref }}
 
 jobs:
   setup:
@@ -68,6 +81,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      # Nachweise früherer Läufe lesen (Artefakte verified-…)
+      actions: read
     outputs:
       pipelines_sha: ${{ steps.ref.outputs.sha }}
       pipelines_repo: ${{ steps.ref.outputs.repo }}
@@ -79,6 +94,11 @@ jobs:
       production: ${{ steps.cfg.outputs.production }}
       deploy_on_push: ${{ steps.cfg.outputs.deploy_on_push }}
       java_extra: ${{ steps.java.outputs.java }}
+      push_image: ${{ steps.cfg.outputs.deploy_on_push == 'true' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || inputs.action == 'deploy') }}
+      skipped: ${{ steps.scope.outputs.skipped }}
+      reason: ${{ steps.scope.outputs.reason }}
+      marker: ${{ steps.scope.outputs.marker }}
+      marker_data: ${{ steps.scope.outputs.marker_data }}
     steps:
       # Ein wiederverwendbarer Workflow kennt seinen eigenen Stand nicht als Kontext. Das OIDC-Token enthält
       # ihn (job_workflow_sha): damit laden alle Jobs die Actions aus genau der Version, die das Projekt aufruft.
@@ -126,23 +146,36 @@ jobs:
           VERSIONS: ${{ inputs.java_versions }}
           DIR: project/${{ inputs.working_directory }}
         run: .pipelines/actions/config/jdk-matrix.sh extra "$VERSIONS" "$DIR" | tee -a "$GITHUB_OUTPUT"
+      # Einmal für beide Teile (Checks und Image): nur Doku geändert? Code-Stand schon geprüft? Scheitert die
+      # Entscheidung selbst, bleiben die Ausgaben leer und alles läuft. Führt keinen Code des Projekts aus.
+      - name: Umfang bestimmen (nur Doku? schon geprüft?)
+        id: scope
+        if: inputs.action == '' || inputs.action == 'deploy'
+        continue-on-error: true
+        working-directory: project/${{ inputs.working_directory }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          SKIP_DOCS_ONLY: "true"
+          VERIFIED_ID: delivery-ci
+          VERIFIED_CONTEXT: ${{ steps.ref.outputs.sha }} ${{ inputs.config }}
+          GH_TOKEN: ${{ github.token }}
+        run: '"$GITHUB_WORKSPACE/.pipelines/actions/checks/scope.sh"'
 
-  ci:
-    name: Checks, Image, Test-Umgebung
+  # Teil 1: install und alle Checks. Läuft gleichzeitig mit ci-image.
+  ci-checks:
+    name: Checks
     needs: setup
-    if: inputs.action == '' || inputs.action == 'deploy'
+    if: needs.setup.outputs.skipped == '' && (inputs.action == '' || inputs.action == 'deploy')
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.ci_timeout_minutes }}
     permissions:
       contents: read
-      packages: write
-      # Nachweise früherer Läufe lesen (Artefakte verified-…)
-      actions: read
     outputs:
-      image_ref: ${{ steps.build.outputs.ref }}
-    env:
-      PUSH_IMAGE: ${{ needs.setup.outputs.deploy_on_push == 'true' && ((github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || inputs.action == 'deploy') }}
+      timings: ${{ steps.timings.outputs.part }}
     steps:
+      - id: t0
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           path: project
@@ -153,31 +186,139 @@ jobs:
           ref: ${{ needs.setup.outputs.pipelines_sha }}
           path: .pipelines
           persist-credentials: false
-      # Der Nachweis gilt für den ganzen Job: Er wird erst nach Image, Test-Umgebung und E2E hochgeladen.
-      - id: checks
+      - uses: ./.pipelines/actions/checks
+        with:
+          working-directory: project/${{ inputs.working_directory }}
+          scope: run
+          mark-verified: "false"
+          summary: "false"
+      # Zeilen und Zeiten für die gemeinsame Tabelle im Job ci
+      - name: Zeiten weitergeben
+        id: timings
+        if: always()
+        continue-on-error: true
+        env:
+          START: ${{ steps.t0.outputs.at }}
+        run: echo "part=$(bash .pipelines/actions/lib/timings.sh export "$RUNNER_TEMP/factory-timings/checks" "$START")" >> "$GITHUB_OUTPUT"
+
+  # Teil 2: Image bauen, scannen, in der Test-Umgebung mit E2E prüfen, auf Wunsch pushen. Bei verified nur, wenn
+  # das Image deployt werden soll, dann ohne Test-Umgebung.
+  ci-image:
+    name: Image, Test-Umgebung, E2E
+    needs: setup
+    if: >-
+      (inputs.action == '' || inputs.action == 'deploy') &&
+      (needs.setup.outputs.skipped == '' || (needs.setup.outputs.skipped == 'verified' && needs.setup.outputs.push_image == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.ci_timeout_minutes }}
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_ref: ${{ steps.build.outputs.ref }}
+      timings: ${{ steps.timings.outputs.part }}
+    steps:
+      - id: t0
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          path: project
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.setup.outputs.pipelines_repo }}
+          ref: ${{ needs.setup.outputs.pipelines_sha }}
+          path: .pipelines
+          persist-credentials: false
+      # install und e2e in der Test-Umgebung brauchen dieselben Werkzeuge wie die Checks (Node, uv, JDK)
+      - name: Werkzeuge für install und e2e
+        if: needs.setup.outputs.skipped == '' && fromJSON(needs.setup.outputs.config).environments.test.e2e
         uses: ./.pipelines/actions/checks
         with:
           working-directory: project/${{ inputs.working_directory }}
-          verified-id: delivery-ci
-          verified-context: ${{ needs.setup.outputs.pipelines_sha }} ${{ inputs.config }}
-          mark-verified: "false"
+          tools-only: "true"
       - id: build
-        if: steps.checks.outputs.skipped == '' || (steps.checks.outputs.skipped == 'verified' && env.PUSH_IMAGE == 'true')
         uses: ./.pipelines/actions/build-test
         with:
           working-directory: project/${{ inputs.working_directory }}
           config: ${{ needs.setup.outputs.config }}
           image: ${{ needs.setup.outputs.image }}
-          push: ${{ env.PUSH_IMAGE }}
-          test-env: ${{ steps.checks.outputs.skipped == '' }}
+          push: ${{ needs.setup.outputs.push_image }}
+          test-env: ${{ needs.setup.outputs.skipped == '' }}
           registry-token: ${{ github.token }}
+          summary: "false"
+      - name: Zeiten weitergeben
+        id: timings
+        if: always()
+        continue-on-error: true
+        env:
+          START: ${{ steps.t0.outputs.at }}
+        run: echo "part=$(bash .pipelines/actions/lib/timings.sh export "$RUNNER_TEMP/factory-timings/build-test" "$START")" >> "$GITHUB_OUTPUT"
+
+  # Gesamtergebnis unter dem Namen, den Projekte als Pflicht-Check eingetragen haben. always() statt !cancelled():
+  # Auch nach einem Abbruch muss dieser Job laufen und rot melden; übersprungen zählte er als Erfolg.
+  ci:
+    name: Checks, Image, Test-Umgebung
+    needs: [setup, ci-checks, ci-image]
+    if: always() && (inputs.action == '' || inputs.action == 'deploy')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      image_ref: ${{ steps.result.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.setup.result == 'success'
+        with:
+          repository: ${{ needs.setup.outputs.pipelines_repo }}
+          ref: ${{ needs.setup.outputs.pipelines_sha }}
+          path: .pipelines
+          persist-credentials: false
+      # Eine Tabelle mit den Zeiten beider Teile. Ein Fehler dabei ändert das Ergebnis nicht.
+      - name: Zeiten
+        if: always() && needs.setup.result == 'success'
+        continue-on-error: true
+        env:
+          SKIPPED: ${{ needs.setup.outputs.skipped }}
+          REASON: ${{ needs.setup.outputs.reason }}
+          PUSH_IMAGE: ${{ needs.setup.outputs.push_image }}
+          CHECKS: ${{ needs.ci-checks.result }}
+          IMAGE: ${{ needs.ci-image.result }}
+          CHECKS_PART: ${{ needs.ci-checks.outputs.timings }}
+          IMAGE_PART: ${{ needs.ci-image.outputs.timings }}
+        run: bash .pipelines/actions/lib/ci-timings.sh
+      - name: Ergebnis der Teile
+        id: result
+        env:
+          SETUP: ${{ needs.setup.result }}
+          SKIPPED: ${{ needs.setup.outputs.skipped }}
+          PUSH_IMAGE: ${{ needs.setup.outputs.push_image }}
+          CHECKS: ${{ needs.ci-checks.result }}
+          IMAGE: ${{ needs.ci-image.result }}
+          IMAGE_REF: ${{ needs.ci-image.outputs.image_ref }}
+        run: |
+          [ "$SETUP" = success ] || { echo "::error::Konfiguration: $SETUP"; exit 1; }
+          bash .pipelines/actions/lib/ci-result.sh
+          echo "image_ref=$IMAGE_REF" >> "$GITHUB_OUTPUT"
+      # Der Nachweis gilt für beide Teile: Checks, Image, Test-Umgebung und E2E sind grün.
       - name: Nachweis hochladen (Code-Stand geprüft)
-        if: steps.checks.outputs.skipped == '' && steps.checks.outputs.marker != ''
+        id: marker
+        if: success() && needs.setup.outputs.skipped == '' && needs.setup.outputs.marker != ''
+        continue-on-error: true
+        env:
+          MARKER: ${{ needs.setup.outputs.marker }}
+          MARKER_DATA: ${{ needs.setup.outputs.marker_data }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory-verified"
+          printf '%s\n' "$MARKER_DATA" > "$RUNNER_TEMP/factory-verified/$MARKER.json"
+          echo "path=$RUNNER_TEMP/factory-verified/$MARKER.json" >> "$GITHUB_OUTPUT"
+      - if: success() && steps.marker.outputs.path != ''
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.checks.outputs.marker }}
-          path: ${{ steps.checks.outputs.marker-path }}
+          name: ${{ needs.setup.outputs.marker }}
+          path: ${{ steps.marker.outputs.path }}
           retention-days: 7
           overwrite: true
           if-no-files-found: warn
@@ -220,7 +361,10 @@ jobs:
   deploy-staging:
     name: Deploy staging
     needs: [setup, ci]
+    # !cancelled() statt der stillen Vorgabe success(): Die gilt für alle Jobs davor, und bei verified ist der Job
+    # ci-checks übersprungen. Maßgeblich ist das Gesamtergebnis in ci.
     if: >-
+      !cancelled() && needs.setup.result == 'success' && needs.ci.result == 'success' &&
       needs.ci.outputs.image_ref != '' && needs.setup.outputs.staging == 'true' &&
       ((github.event_name == 'push' && fromJSON(needs.setup.outputs.config).environments.staging.autoDeploy) ||
        (inputs.action == 'deploy' && inputs.environment == 'staging'))

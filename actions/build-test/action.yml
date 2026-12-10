@@ -18,6 +18,11 @@ inputs:
   test-env:
     description: "'false': Test-Umgebung und E2E auslassen (derselbe Code-Stand wurde schon geprüft, das Image wird nur gebaut und gepusht)"
     default: "true"
+  summary:
+    description: >-
+      'true': Tabelle mit Dauer und Ergebnis je Schritt (Image, Scan, Test-Umgebung, E2E, Push) in die
+      Zusammenfassung. Die Zeilen stehen außerdem in $RUNNER_TEMP/factory-timings/build-test/part.json.
+    default: "true"
 outputs:
   ref:
     description: Image-Referenz mit Digest (nur nach Push), z. B. ghcr.io/o/r@sha256:...
@@ -32,6 +37,7 @@ runs:
         CONFIG: ${{ inputs.config }}
         WD: ${{ inputs.working-directory }}
       run: |
+        bash "$GITHUB_ACTION_PATH/../lib/timings.sh" start "$RUNNER_TEMP/factory-timings/build-test"
         {
           echo "context=$WD/$(jq -r '.image.context' <<<"$CONFIG")"
           echo "dockerfile=$WD/$(jq -r '.image.dockerfile' <<<"$CONFIG")"
@@ -46,6 +52,7 @@ runs:
       with:
         driver-opts: network=host
     - name: Image bauen
+      id: build
       uses: docker/build-push-action@v6
       with:
         context: ${{ steps.vars.outputs.context }}
@@ -62,7 +69,14 @@ runs:
           org.opencontainers.image.revision=${{ github.sha }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
+    # Zeitmarken zwischen den Schritten fremder Actions, für die Tabelle der Zeiten
+    - name: Zeitmarke
+      if: always()
+      continue-on-error: true
+      shell: bash
+      run: date +%s > "$RUNNER_TEMP/factory-timings/build-test/build.end" || true
     - name: Sicherheits-Scan
+      id: scan
       if: steps.vars.outputs.scan == 'true'
       # Auf den Commit gepinnt (v0.36.0): die Tags dieser Action wurden im März 2026 neu gesetzt
       uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
@@ -71,11 +85,18 @@ runs:
         severity: CRITICAL
         ignore-unfixed: true
         exit-code: "1"
+    - name: Zeitmarke
+      if: always()
+      continue-on-error: true
+      shell: bash
+      run: date +%s > "$RUNNER_TEMP/factory-timings/build-test/scan.end" || true
     - name: Test-Umgebung und E2E
+      id: testenv
       if: steps.vars.outputs.e2e == 'true' && inputs.test-env == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
+        FACTORY_TIMINGS: ${{ runner.temp }}/factory-timings/build-test/testenv
         IMAGE: ${{ inputs.image }}:sha-${{ github.sha }}
         SERVICES: ${{ steps.vars.outputs.services }}
         BASE_URL: ${{ steps.vars.outputs.url }}
@@ -91,6 +112,7 @@ runs:
         ACTOR: ${{ github.actor }}
       run: |
         set -euo pipefail
+        T0=$(date +%s)
         REGISTRY="${IMAGE%%/*}"
         case "$REGISTRY" in
           localhost*|127.0.0.1*) ;;
@@ -102,3 +124,20 @@ runs:
         [ -n "$REF" ] || { echo "::error::Kein Digest für $IMAGE:$TAG gefunden"; exit 1; }
         echo "ref=$REF" >> "$GITHUB_OUTPUT"
         echo "Image: \`$REF\`" >> "$GITHUB_STEP_SUMMARY"
+        echo "$(( $(date +%s) - T0 ))" > "$RUNNER_TEMP/factory-timings/build-test/push.s" || true
+    # Zeiten in die Zusammenfassung. Ein Fehler dabei ändert das Ergebnis nicht.
+    - name: Zeiten
+      if: always()
+      continue-on-error: true
+      shell: bash
+      env:
+        BUILD: ${{ steps.build.outcome }}
+        SCAN: ${{ steps.scan.outcome }}
+        SCAN_ON: ${{ steps.vars.outputs.scan }}
+        TESTENV: ${{ steps.testenv.outcome }}
+        TESTENV_ON: ${{ inputs.test-env }}
+        E2E_ON: ${{ steps.vars.outputs.e2e }}
+        PUSH: ${{ steps.push.outcome }}
+        PUSH_ON: ${{ inputs.push }}
+        SUMMARY: ${{ inputs.summary }}
+      run: bash "$GITHUB_ACTION_PATH/timings.sh"

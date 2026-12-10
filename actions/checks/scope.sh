@@ -24,8 +24,12 @@
 #   VERIFIED_ID       Name des Nachweises, eindeutig je Job und Matrix-Zweig. Leer: kein Abgleich
 #   VERIFIED_CONTEXT  geht in den Fingerabdruck ein (z. B. Version der Pipeline, Konfiguration)
 #   GH_TOKEN          Fetch des Basis-Commits und Suche nach Artefakten (permissions: actions: read)
+#   SCOPE             Leer: hier entscheiden. Sonst schon entschieden (z. B. in delivery.yml einmal für Checks
+#                     und Image): run (Checks laufen) | docs-only | verified. Dann kein Fingerabdruck, kein Nachweis
 # Ausgabe (stdout und $GITHUB_OUTPUT): skipped (docs-only | verified | leer), docs_only, fingerprint,
-#   marker und marker_path (Artefakt und Datei des Nachweises, leer ohne VERIFIED_ID), verified_run
+#   marker und marker_path (Artefakt und Datei des Nachweises, leer ohne VERIFIED_ID), marker_data (Inhalt dieser
+#   Datei, einzeilig: zum Hochladen in einem anderen Job), verified_run, reason (warum die Checks entfallen, als
+#   Markdown für die Zusammenfassung; leer, wenn sie laufen)
 set -uo pipefail
 export LC_ALL=C
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -34,11 +38,10 @@ DEFAULT_PATHS='["docs/**", "features/**", "*.md"]'
 BASE=${BASE:-}
 HEAD_SHA=${HEAD_SHA:-}
 ID=$(printf '%s' "${VERIFIED_ID:-}" | tr -c 'A-Za-z0-9._-' '-')
-SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-DOCS_ONLY=false FP="" MARKER="" MARKER_PATH="" RUN="" SKIPPED="" PREFIX="" DOCS_RE="" EXCEPT_RE=""
+DOCS_ONLY=false FP="" MARKER="" MARKER_PATH="" MARKER_DATA="" RUN="" SKIPPED="" PREFIX="" DOCS_RE="" EXCEPT_RE=""
 PATTERNS=""
 
 say() { echo "$*" >&2; }
@@ -52,14 +55,19 @@ finish() {
   out fingerprint "$FP"
   out marker "$MARKER"
   out marker_path "$MARKER_PATH"
+  out marker_data "$MARKER_DATA"
   out verified_run "$RUN"
+  local reason=""
   case "$SKIPPED" in
     docs-only)
-      printf '### Checks übersprungen\n\nNur Dokumentation geändert (%s). Der Job meldet trotzdem Erfolg.\n' "$PATTERNS" >>"$SUMMARY" ;;
+      if [ -n "$PATTERNS" ]; then reason="nur Dokumentation geändert ($PATTERNS)"; else reason="nur Dokumentation geändert"; fi ;;
     verified)
-      printf '### Checks übersprungen\n\nDenselben Code-Stand (Fingerabdruck `%s`) hat [Lauf %s](%s/%s/actions/runs/%s) schon geprüft. Der Job meldet trotzdem Erfolg.\n' \
-        "${FP:0:12}" "$RUN" "${GITHUB_SERVER_URL:-https://github.com}" "${GITHUB_REPOSITORY:-}" "$RUN" >>"$SUMMARY" ;;
+      if [ -n "$RUN" ]; then
+        reason=$(printf 'schon geprüft: derselbe Code-Stand (Fingerabdruck `%s`) in [Lauf %s](%s/%s/actions/runs/%s)' \
+          "${FP:0:12}" "$RUN" "${GITHUB_SERVER_URL:-https://github.com}" "${GITHUB_REPOSITORY:-}" "$RUN")
+      else reason="schon geprüft"; fi ;;
   esac
+  out reason "$reason"
   exit 0
 }
 
@@ -176,6 +184,14 @@ lookup() {
   fi
 }
 
+case "${SCOPE:-}" in
+  "") ;;
+  run) say "Umfang schon entschieden: alle Checks laufen"; finish ;;
+  docs-only) say "Umfang schon entschieden: nur Doku geändert"; DOCS_ONLY=true SKIPPED=docs-only; finish ;;
+  verified) say "Umfang schon entschieden: Code-Stand schon geprüft"; SKIPPED=verified; finish ;;
+  *) say "Unbekannter Umfang '$SCOPE', alle Checks laufen"; finish ;;
+esac
+
 # Ausgecheckt muss genau HEAD_SHA sein, sonst beschreiben Diff und Fingerabdruck nicht, was die Checks sehen
 if ! git rev-parse --git-dir >/dev/null 2>&1; then say "Kein Git-Repository, alle Checks laufen"; finish; fi
 PREFIX=$(git rev-parse --show-prefix)
@@ -211,6 +227,7 @@ if [ -n "$FP" ] && [ -n "$ID" ]; then
     --arg repository "${GITHUB_REPOSITORY:-}" --arg run "${GITHUB_RUN_ID:-}" --arg attempt "${GITHUB_RUN_ATTEMPT:-}" \
     '{fingerprint: $fingerprint, id: $id, commit: $commit, prefix: $prefix, repository: $repository,
       run: $run, attempt: $attempt}' >"$MARKER_PATH"
+  MARKER_DATA=$(jq -c . "$MARKER_PATH")
   if [ -z "$SKIPPED" ] && RUN=$(lookup "$MARKER"); then
     say "verified: Lauf $RUN hat denselben Code-Stand schon geprüft, die Checks entfallen"
     SKIPPED=verified

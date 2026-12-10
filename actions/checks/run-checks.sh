@@ -1,9 +1,19 @@
 #!/usr/bin/env bash
 # Führt "install" und alle "checks" aus .factory/setup.json aus. Ein fehlgeschlagener Check bricht
-# nicht sofort ab: alle laufen, die Zusammenfassung zeigt jeden, der Exit-Code ist 1, wenn einer rot ist.
+# nicht sofort ab: alle laufen, der Exit-Code ist 1, wenn einer rot ist.
+# Mit FACTORY_TIMINGS (Ordner) schreibt es je Schritt eine Zeile mit Dauer und Ergebnis (actions/lib/timings.sh):
+# "Install", dann "Check `name`" je Check. Scheitert install, stehen die Checks als nicht gelaufen darin.
+# Ein Fehler beim Schreiben der Zeiten ändert das Ergebnis nicht.
 set -uo pipefail
 SETUP=.factory/setup.json
-SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+TIMINGS_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" 2>/dev/null && pwd)/timings.sh"
+timing() { [ -n "${FACTORY_TIMINGS:-}" ] || return 0; bash "$TIMINGS_LIB" row "$FACTORY_TIMINGS" "$@" >/dev/null 2>&1 || true; }
+not_run() { # Checks, die nicht mehr laufen
+  local name
+  while IFS=$'\t' read -r name _; do
+    [ -n "$name" ] && timing "Check \`$(base64 -d <<<"$name")\`" "" not-run
+  done <<< "$CHECKS"
+}
 
 [ -f "$SETUP" ] || { echo "::error::$SETUP fehlt. Ohne Checks gilt nichts als geprüft."; exit 1; }
 CHECKS=$(jq -er '.checks | select(type == "object") | to_entries | map(select((.value | type) == "string" and (.value | length) > 0)) | select(length > 0) | .[] | [.key, .value] | map(@base64) | join("\t")' "$SETUP") \
@@ -14,6 +24,7 @@ COMMANDS=$(jq -r '.checks[] | strings' "$SETUP")
 
 # Werkzeuge der Plattform-Checks (conventions/README.md der Factory) sind auf den Runnern nicht
 # vorinstalliert. Installiert wird nur, was ein Check tatsächlich verwendet, in festen Versionen.
+T0=$(date +%s)
 TOOLS="${RUNNER_TEMP:-/tmp}/factory-tools"
 mkdir -p "$TOOLS"; export PATH="$TOOLS:$PATH"; [ -n "${GITHUB_PATH:-}" ] && echo "$TOOLS" >> "$GITHUB_PATH"
 uses() { grep -q "$1" <<<"$COMMANDS" && ! command -v "$1" >/dev/null; }
@@ -33,17 +44,26 @@ fi
 INSTALL=$(jq -r '.install // empty' "$SETUP")
 if [ -n "$INSTALL" ]; then
   echo "▶ install: $INSTALL"
-  bash -c "$INSTALL" || { echo "::error::install fehlgeschlagen: $INSTALL"; exit 1; }
+  bash -c "$INSTALL"; CODE=$?
+  if [ "$CODE" -ne 0 ]; then
+    echo "::error::install fehlgeschlagen: $INSTALL"
+    timing Install "$(( $(date +%s) - T0 ))" failed "Exit $CODE"
+    not_run
+    exit 1
+  fi
+  timing Install "$(( $(date +%s) - T0 ))" ok
+else
+  timing Install "$(( $(date +%s) - T0 ))" skipped "kein install in $SETUP"
 fi
 
 FAILED=0
-{ echo "### Checks"; echo; echo "| Check | Befehl | Ergebnis |"; echo "|---|---|---|"; } >> "$SUMMARY"
 while IFS=$'\t' read -r NAME CMD; do
   [ -z "$NAME" ] && continue
   NAME=$(base64 -d <<<"$NAME"); CMD=$(base64 -d <<<"$CMD")
   echo "::group::$NAME: $CMD"
-  if bash -c "$CMD" </dev/null; then RESULT="✅"; else RESULT="❌ Exit $?"; FAILED=1; echo "::error::Check '$NAME' fehlgeschlagen"; fi
+  START=$(date +%s)
+  if bash -c "$CMD" </dev/null; then RESULT=ok NOTE=""; else CODE=$?; RESULT=failed NOTE="Exit $CODE"; FAILED=1; echo "::error::Check '$NAME' fehlgeschlagen"; fi
   echo "::endgroup::"
-  echo "| $NAME | \`$CMD\` | $RESULT |" >> "$SUMMARY"
+  timing "Check \`$NAME\`" "$(( $(date +%s) - START ))" "$RESULT" "$NOTE"
 done <<< "$CHECKS"
 exit $FAILED

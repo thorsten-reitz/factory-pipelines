@@ -23,17 +23,21 @@ Damit läuft bei jedem PR und jedem Push auf `main`:
 
 1. **Konfiguration:** `.factory/delivery.json` wird gegen [`schema/delivery.schema.json`](schema/delivery.schema.json) geprüft. Ein Tippfehler bricht sofort mit klarer Meldung ab.
 2. **Checks:** `install` und alle `checks` aus `.factory/setup.json`, dieselben, die `factory-verify` in der Factory ausführt.
-3. **Image und Test-Umgebung:** Image bauen, mit Wegwerf-Diensten aus `deploy/compose.test.yml` starten, `/livez` und `/readyz` prüfen, den Befehl `e2e` aus `.factory/setup.json` gegen die laufende App ausführen. Optional Sicherheits-Scan.
+3. **Image und Test-Umgebung,** gleichzeitig mit den Checks: Image bauen, mit Wegwerf-Diensten aus `deploy/compose.test.yml` starten, `/livez` und `/readyz` prüfen, den Befehl `e2e` aus `.factory/setup.json` gegen die laufende App ausführen. Optional Sicherheits-Scan. Ein Lauf dauert so etwa so lange wie der längere der beiden Teile, nicht wie beide zusammen.
 4. **staging** (Push auf `main`, `autoDeploy`): das Image wird nach GHCR gepusht und mit seinem Digest auf den Host gebracht.
 5. **production:** derselbe Digest, nach Freigabe an der GitHub-Umgebung `production`.
 
 Von Hand (Actions → delivery → Run workflow): `deploy`, `rollback` oder `restore` für staging oder production.
 
-Jeder Job hat ein Zeitlimit statt der 360 Minuten von GitHub: Konfiguration 10 Minuten, Checks, Image und Test-Umgebung 60 (Eingabe `ci_timeout_minutes`), Deploy 45, Rollback und Restore 60.
+**Zeiten in der Zusammenfassung.** Auf der Seite des Laufs (Summary) steht eine Tabelle „Zeiten: Checks, Image, Test-Umgebung" mit Dauer und Ergebnis je Schritt: Install, jeder Check aus `.factory/setup.json` mit seinem Namen, Image bauen, Sicherheits-Scan, Test-Umgebung, E2E (mit `install`), Push; dazu die Zeit je Teil und als Gesamt die Zeit vom Start des ersten bis zum Ende des letzten Teils. Ein roter Schritt ist markiert, was danach im selben Teil nicht mehr lief, steht als „nicht gelaufen" darin. Ausgelassene Arbeit steht mit Grund darin (nur Doku mit den Mustern, schon geprüft mit Fingerabdruck und Lauf). Jede weitere JDK-Version (`java_versions`) bekommt ihre eigene Tabelle, ebenso jeder Job von [`checks.yml`](#bibliotheken-nur-checks). Ein Fehler beim Schreiben der Tabelle ändert das Ergebnis eines Laufs nie.
+
+Jeder Job hat ein Zeitlimit statt der 360 Minuten von GitHub: Konfiguration 10 Minuten, Checks sowie Image und Test-Umgebung je 60 (Eingabe `ci_timeout_minutes`), Gesamtergebnis 10, Deploy 45, Rollback und Restore 60.
 
 ## Was übersprungen wird
 
-Der Job „Checks, Image, Test-Umgebung" läuft bei jedem PR und jedem Push und meldet Erfolg, auch wenn er Arbeit auslässt. So taugt er als Pflicht-Check: Ein Pfadfilter im Workflow (`paths-ignore`) ließe ihn bei reinen Doku-Änderungen ausstehen, und der PR wäre blockiert.
+Der Job „Checks, Image, Test-Umgebung" läuft bei jedem PR und jedem Push und meldet Erfolg, auch wenn Arbeit entfällt. So taugt er als Pflicht-Check: Ein Pfadfilter im Workflow (`paths-ignore`) ließe ihn bei reinen Doku-Änderungen ausstehen, und der PR wäre blockiert.
+
+Was entfällt, entscheidet der Job „Konfiguration" einmal, bevor die beiden Teile „Checks" und „Image, Test-Umgebung, E2E" gleichzeitig starten; die Entscheidung gilt für beide. Entfällt ein Teil, wird sein Job übersprungen. „Checks, Image, Test-Umgebung" läuft danach immer, auch wenn ein Teil rot oder abgebrochen ist, und prüft die Ergebnisse selbst: Er ist nur grün, wenn jeder Teil, der laufen musste, grün ist. Ein übersprungener Job zählt bei GitHub als Erfolg, auch als Pflicht-Check ([GitHub-Doku](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions)); deshalb trägt nur dieser Job den Namen des Pflicht-Checks, und er prüft auch, dass kein Teil übersprungen wurde, der hätte laufen müssen. Bei docs-only und verified sind beide Teile übersprungen, und er meldet nach etwa einer Minute Erfolg.
 
 | Fall | Erkannt an | Entfällt |
 |---|---|---|
@@ -57,7 +61,7 @@ Der Job „Checks, Image, Test-Umgebung" läuft bei jedem PR und jedem Push und 
 
 **Im Zweifel läuft alles:** kein Vergleichsstand (erster Push eines Branches, manueller Start), Vergleichsstand nicht abrufbar, keine geänderte Datei, `docs` in falscher Form, ausgecheckt ist ein anderer als der geprüfte Commit oder ein vorheriger Schritt hat Dateien geändert, Nachweise nicht lesbar.
 
-**Fingerabdruck und Nachweis.** Der Fingerabdruck ist ein SHA-256 über alle Dateien des Commits (Pfad, Modus, Inhalt) außer den Doku-Pfaden, dazu Projektordner, Doku-Muster, die Version von factory-pipelines und der Pfad der `delivery.json`. Nach einem vollständig grünen Job (Checks, Image, Test-Umgebung, E2E) lädt er ein winziges Artefakt `verified-<fingerprint>-delivery-ci` hoch, aufbewahrt 7 Tage. Vor den Checks sucht der nächste Lauf über die Actions-API nach diesem Namen. So entfallen die Checks
+**Fingerabdruck und Nachweis.** Der Fingerabdruck ist ein SHA-256 über alle Dateien des Commits (Pfad, Modus, Inhalt) außer den Doku-Pfaden, dazu Projektordner, Doku-Muster, die Version von factory-pipelines und der Pfad der `delivery.json`. Sind beide Teile grün (Checks, Image, Test-Umgebung, E2E), lädt „Checks, Image, Test-Umgebung" ein winziges Artefakt `verified-<fingerprint>-delivery-ci` hoch, aufbewahrt 7 Tage. Vor beiden Teilen sucht der nächste Lauf über die Actions-API nach diesem Namen. So entfallen die Checks
 
 - beim Push auf `main` nach einem Rebase-Merge: Der Baum ist derselbe wie im geprüften PR;
 - in einem PR, der auf reine Doku-Commits in `main` umzieht, z. B. nach dem Status-Commit des Runners in `features/INDEX.md`;
@@ -67,9 +71,9 @@ Die Artefakt-Liste der API zeigt einen frisch hochgeladenen Nachweis nicht immer
 
 Nachweise zählen nur aus Läufen dieses Repos, nicht aus Forks. **Vertrauensgrenze:** Wer Branches in das Repo pushen darf, kann über einen PR mit geändertem Workflow einen Nachweis für einen beliebigen Code-Stand hochladen und damit die Checks eines anderen PRs mit genau diesem Code-Stand entfallen lassen. Ein Nachweis ist also so vertrauenswürdig wie die Schreibrechte am Repo; das Review des PRs bleibt davon unberührt.
 
-**`actions: read` beim Aufrufer.** Für die Suche nach Nachweisen braucht der Job `actions: read`. Ein wiederverwendbarer Workflow bekommt nie mehr Rechte, als der Aufrufer gewährt, sonst startet der Lauf gar nicht. Wer von einer älteren Version kommt, ergänzt die Zeile in `.github/workflows/delivery.yml` des Projekts ([Vorlage](templates/delivery.yml)).
+**`actions: read` beim Aufrufer.** Für die Suche nach Nachweisen braucht der Job „Konfiguration" `actions: read`. Ein wiederverwendbarer Workflow bekommt nie mehr Rechte, als der Aufrufer gewährt, sonst startet der Lauf gar nicht. Wer von einer älteren Version kommt, ergänzt die Zeile in `.github/workflows/delivery.yml` des Projekts ([Vorlage](templates/delivery.yml)).
 
-**Checks-Action in eigener CI.** [`actions/checks`](actions/checks/action.yml) lässt sich auch einzeln verwenden. docs-only ist dort eingeschaltet (`skip-docs-only`), der Abgleich per Fingerabdruck nur mit `verified-id`. Die ID muss je Job und Matrix-Zweig eindeutig sein (z. B. `checks-java-${{ matrix.java }}`), sonst gilt der Nachweis eines Zweigs für alle. Mit `verified-id` braucht der Job `actions: read`; den Nachweis lädt die Action nach grünen Checks selbst hoch (`mark-verified`). Weitere Eingaben: `verified-context` (geht in den Fingerabdruck ein), `base` und `head` (Vergleichsstand und geprüfter Commit), Ausgaben `skipped` (`docs-only`, `verified` oder leer), `fingerprint`, `marker`.
+**Checks-Action in eigener CI.** [`actions/checks`](actions/checks/action.yml) lässt sich auch einzeln verwenden. docs-only ist dort eingeschaltet (`skip-docs-only`), der Abgleich per Fingerabdruck nur mit `verified-id`. Die ID muss je Job und Matrix-Zweig eindeutig sein (z. B. `checks-java-${{ matrix.java }}`), sonst gilt der Nachweis eines Zweigs für alle. Mit `verified-id` braucht der Job `actions: read`; den Nachweis lädt die Action nach grünen Checks selbst hoch (`mark-verified`). Weitere Eingaben: `verified-context` (geht in den Fingerabdruck ein), `base` und `head` (Vergleichsstand und geprüfter Commit), `summary` (Tabelle der Zeiten in die Zusammenfassung, Standard `true`), `scope` (Entscheidung schon getroffen: `run`, `docs-only`, `verified`), `tools-only` (nur Werkzeuge einrichten), Ausgaben `skipped` (`docs-only`, `verified` oder leer), `fingerprint`, `marker`.
 
 ## Bibliotheken: nur Checks
 
@@ -91,6 +95,19 @@ jobs:
 - Veröffentlichen (z. B. nach Maven Central) gehört nicht dazu.
 
 ## Ablauf eines Deploys
+
+Jobs in `delivery.yml` (Namen, wie sie im Lauf und als Checks erscheinen):
+
+```
+Konfiguration ──┬──▶ Checks ─────────────────────┬──▶ Checks, Image, Test-Umgebung ──▶ Deploy staging ──▶ Deploy production
+ Schema prüfen, │   install, alle Checks          │    Gesamtergebnis (Pflicht-Check),    nur bei grünem      nach Freigabe
+ entscheiden,   └──▶ Image, Test-Umgebung, E2E ──┘    Nachweis hochladen                  Gesamtergebnis
+ was entfällt        Image, Scan, Compose, e2e, Push
+```
+
+Die Deploys starten nur, wenn „Checks, Image, Test-Umgebung" grün ist, und bekommen das Image mit Digest aus dem Teil „Image, Test-Umgebung, E2E". Mit `java_versions` laufen daneben die Jobs „Checks (Java X)"; auf sie warten die Deploys nicht.
+
+Auf dem Host:
 
 ```
 GitHub Actions                                Host (Nutzer deploy, Forced Command)
@@ -168,7 +185,7 @@ Argo-Application (Chart von factory-pipelines  ─▶ argocd/<umgebung>/      �
 
 Java-Projekte brauchen also nur ihre Build-Datei, und `.java-version` mit der Mindestversion, wenn sie nicht 21 ist. Maven Wrapper (`./mvnw`) und Gradle Wrapper (`./gradlew`) laufen mit diesem JDK. Image, Test-Umgebung und E2E laufen mit dieser Mindestversion.
 
-**Mehrere JDK-Versionen.** Mit `java_versions` (z. B. `"21 25"`) prüft `delivery.yml` die übrigen Versionen in eigenen Jobs „Checks (Java 25)": `install` und Checks, ohne Image. Die Version des Projekts prüft weiter der Job „Checks, Image, Test-Umgebung", sie bekommt keinen zweiten Job. Deploys warten nicht auf die weiteren Jobs, das Image läuft mit der Mindestversion. Eine eigene CI nur für die JDK-Matrix braucht das Projekt damit nicht mehr. Checks, die die Version kennen müssen, lesen sie aus `FACTORY_JAVA_VERSION` (ohne Pipeline, z. B. lokal: `${FACTORY_JAVA_VERSION:-$(cat .java-version)}`).
+**Mehrere JDK-Versionen.** Mit `java_versions` (z. B. `"21 25"`) prüft `delivery.yml` die übrigen Versionen in eigenen Jobs „Checks (Java 25)": `install` und Checks, ohne Image. Die Version des Projekts prüft weiter der Teil „Checks" von „Checks, Image, Test-Umgebung", sie bekommt keinen zweiten Job. Deploys warten nicht auf die weiteren Jobs, das Image läuft mit der Mindestversion. Eine eigene CI nur für die JDK-Matrix braucht das Projekt damit nicht mehr. Checks, die die Version kennen müssen, lesen sie aus `FACTORY_JAVA_VERSION` (ohne Pipeline, z. B. lokal: `${FACTORY_JAVA_VERSION:-$(cat .java-version)}`).
 
 **Maven.** Der Cache umfasst `~/.m2/repository` und `~/.m2/wrapper`, der Schlüssel alle `pom.xml` und die Version des Maven Wrappers. Ändert sich eine `pom.xml` (Versionssprung, Renovate), holt `restore-keys` den vorigen Cache, und Maven lädt nur, was neu ist. Gespeichert wird nur nach einem erfolgreichen Job. Gegen das Rate-Limit von Maven Central (HTTP 429) wiederholt Maven Downloads bis zu 6-mal mit 10 s × Versuch Pause (`MAVEN_OPTS`, für Maven 3.9 und 3.10/4; eigene Werte in `.mvn/maven.config` haben Vorrang), und der Maven Wrapper lädt Maven mit bis zu 20 Versuchen in gut drei Minuten (`WGETRC`). Das gilt für Checks, `install` und `e2e`, nicht für Maven im Docker-Build des Images: Dort braucht das Projekt eigene Einstellungen, z. B. eine `.mvn/wgetrc`.
 
@@ -264,8 +281,8 @@ jobs:
 
 [`self-test.yml`](.github/workflows/self-test.yml) prüft jede Änderung:
 
-- **lint:** actionlint, shellcheck, [bats-Tests](tests/) der Host-Skripte, der Checks und der Entscheidung, was entfällt ([`tests/scope.bats`](tests/scope.bats)), Schema, Compose-Dateien
-- **delivery:** der echte `delivery.yml` mit der [Demo-App](examples/demo-app): Konfiguration, Checks, Image, Test-Umgebung, E2E
+- **lint:** actionlint, shellcheck, [bats-Tests](tests/) der Host-Skripte, der Checks und der Entscheidung, was entfällt ([`tests/scope.bats`](tests/scope.bats)), des Gesamtergebnisses aus den Teilen ([`tests/ci-result.bats`](tests/ci-result.bats)) und der Tabelle der Zeiten ([`tests/timings.bats`](tests/timings.bats), Zeilen von `run-checks.sh` in [`tests/checks.bats`](tests/checks.bats); auch, dass ein Fehler beim Schreiben das Ergebnis nicht ändert), Schema, Compose-Dateien
+- **delivery:** der echte `delivery.yml` mit der [Demo-App](examples/demo-app): Konfiguration, Checks und gleichzeitig Image, Test-Umgebung, E2E, Nachweis. Danach ein zweiter Aufruf mit demselben Code-Stand: Alles entfällt (verified), der Pflicht-Check ist trotzdem grün. Welches Gesamtergebnis aus welchen Teil-Ergebnissen folgt (beide grün, Checks rot, Image oder E2E rot, abgebrochen, docs-only, verified mit und ohne Push), prüfen die bats-Tests [`tests/ci-result.bats`](tests/ci-result.bats)
 - **checks-java:** die Checks-Action mit einem [Maven-Projekt](examples/java-app) (Maven Wrapper, JUnit, Enforcer `requireJavaVersion [21,)`): `.java-version` 21 und 25, ohne `.java-version` (Standard 21) und die Eingabe `java-version` 25 gegen `.java-version` 21; `FACTORY_JAVA_VERSION` nennt die eingerichtete Version; ein späterer Schritt im selben Job sieht dasselbe JDK, und mit dem vorinstallierten JDK 17 scheitert der Build am Enforcer
 - **checks-root:** die Checks-Action mit der Demo-App und dem Maven-Projekt als Wurzel des Repos (`working_directory: "."`, in der Action `project/.`, `.` und `./`): Node aus `.nvmrc` bzw. JDK 21 werden erkannt und eingerichtet
 - **checks-library:** [`checks.yml`](.github/workflows/checks.yml) mit dem Maven-Projekt und `java_versions: "21, 25"`: zwei Jobs, jeder mit seinem JDK (der `jdk`-Check des Projekts vergleicht mit `FACTORY_JAVA_VERSION`)

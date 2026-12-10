@@ -51,7 +51,7 @@ artifacts() { # repository_id head_repository_id expired
   [ "$status" -eq 0 ]
   [ "$(val docs_only)" = true ]
   [ "$(val skipped)" = docs-only ]
-  grep -q 'Checks übersprungen' "$GITHUB_STEP_SUMMARY"
+  [[ "$(val reason)" == "nur Dokumentation geändert ("*'`docs/**`'* ]]
 }
 
 @test "Markdown in einem Unterordner ist Code" {
@@ -102,7 +102,7 @@ artifacts() { # repository_id head_repository_id expired
   commit doku
   scope "$base"
   [ "$(val docs_only)" = true ]
-  grep -q 'außer `docs/operations.md`' "$GITHUB_STEP_SUMMARY"
+  [[ "$(val reason)" == *'außer `docs/operations.md`'* ]]
 }
 
 @test "Eigene paths ersetzen die Standardmuster, ein / am Ende steht für den Ordner" {
@@ -267,7 +267,7 @@ artifacts() { # repository_id head_repository_id expired
   [ "$(val verified_run)" = 7 ]
   [ "$(val marker)" = "verified-$(val fingerprint)-delivery-ci" ]
   grep -q "actions/artifacts?name=verified-$(val fingerprint)-delivery-ci&" "$CURL_LOG"
-  grep -q 'actions/runs/7' "$GITHUB_STEP_SUMMARY"
+  [[ "$(val reason)" == "schon geprüft: "*'[Lauf 7]('*'/actions/runs/7)' ]]
 }
 
 @test "Nachweis aus einem Fork oder abgelaufen: alles läuft" {
