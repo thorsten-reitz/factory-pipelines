@@ -299,7 +299,28 @@ Nicht im Selbsttest, erst im Pilotprojekt geprüft: die Veröffentlichungsstufe 
 
 ## Versionen
 
-`scripts/release.sh vX.Y.Z` läuft in zwei Schritten. Der erste Aufruf stellt jeden Aufruf eines Workflows von factory-pipelines in den Vorlagen (`templates/*.yml`), in jedem `README.md` und in den Kopfkommentaren der Workflows auf vX.Y.Z um, ebenso Archiv und Ordner der Host-Skripte im README; andere Dokumente (etwa eine Migrationsanleitung für eine bestimmte Version) bleiben unverändert. Er committet und pusht nach `main`, damit der Tag Vorlagen enthält, die genau ihn aufrufen. Ist der Selbsttest auf diesem Commit grün, setzt derselbe Aufruf den Tag, zieht den Major-Tag (`v0`) nach und legt das Release an; `publish.yml` baut das Backup-Image (`ghcr.io/thorsten-reitz/factory-pipelines/backup:vX.Y.Z`). Projekte pinnen eine genaue Version, Renovate schlägt Updates als PR vor ([`templates/renovate.json`](templates/renovate.json)).
+Ein Release ist ein Lauf des Workflows [`release`](.github/workflows/release.yml), von Hand auf `main` gestartet: Actions → release → Run workflow mit der Version `vX.Y.Z`, oder `scripts/release.sh vX.Y.Z` (startet nur den Workflow; `--probelauf` für einen Probelauf). Ein lokaler Checkout ist nicht nötig. Der Lauf
+
+1. prüft, bevor er etwas ändert: gestartet auf `main`, den Tag gibt es noch nicht, die Version ist höher als die letzte, die Upgrade-Schritte (unten) liegen in fester Form vor;
+2. stellt jeden Aufruf eines Workflows von factory-pipelines in den Vorlagen (`templates/*.yml`) und in jedem `README.md` auf vX.Y.Z um, ebenso Archiv und Ordner der Host-Skripte im README, benennt `upgrade/unreleased.md` in `upgrade/vX.Y.Z.md` um und pusht das als Versions-Commit nach `main`. So enthält der Tag Vorlagen, die genau ihn aufrufen. Andere Dokumente (etwa eine Migrationsanleitung für eine bestimmte Version) bleiben unverändert. Die Kopfkommentare der Workflows nennen nur den Platzhalter `@vX.Y.Z`: Das Token des Workflows darf unter `.github/workflows/` nichts ändern;
+3. startet den Selbsttest auf genau diesem Commit und wartet auf ihn (ein Push mit dem Token des Workflows startet keine Workflows, ein `workflow_dispatch` schon);
+4. setzt bei Grün den Tag, zieht den Major-Tag (`v0`) nach und legt das Release an: erst der Abschnitt „Upgrade steps“, dann die von GitHub erzeugten Notes;
+5. baut das Backup-Image für den Tag (`ghcr.io/thorsten-reitz/factory-pipelines/backup:vX.Y.Z`, `publish.yml` als wiederverwendbarer Workflow).
+
+Rot oder ein Fehler: kein Tag, kein Release. Der Versions-Commit bleibt auf `main`; nach der Korrektur denselben Workflow mit derselben Version noch einmal starten, er macht beim Versions-Commit weiter (ein schon grüner Selbsttest auf dem Commit gilt). Der Probelauf (`rehearsal`) macht alles außer dem Push von Commit und Tags und dem Release: Er zeigt Versions-Commit und Release-Notes in der Zusammenfassung des Laufs, lässt den Selbsttest auf dem Stand von `main` laufen und baut das Image, ohne es zu pushen. Die Regeln prüfen [`scripts/release-version.sh`](scripts/release-version.sh) und die bats-Tests in `tests/release.bats`.
+
+**Upgrade-Schritte.** Jedes Release sagt, was ein Projekt ändern muss, wenn es die Version übernimmt. Der Pull Request, der einen Schritt nötig macht, schreibt ihn in `upgrade/unreleased.md` (die nächste Version kennt er noch nicht). Braucht bis zum Release keine Änderung einen Schritt, wird die Datei vor dem Start mit `none` angelegt; ohne sie startet kein Release. Nach dem Release liegt sie als `upgrade/vX.Y.Z.md` im Repo ([`upgrade/`](upgrade/)). Feste Form:
+
+```markdown
+- [ ] `.github/workflows/delivery.yml`: unter `permissions` die Zeile `actions: read` ergänzen.
+  Folgezeilen eines Schritts mit zwei Leerzeichen eingerückt.
+
+> Hinweise ohne Pflicht, jede Zeile mit "> ".
+```
+
+Je Schritt eine Zeile `- [ ] `, dann in Backticks die Datei im Projekt, ein Doppelpunkt und was sich ändert. Braucht ein Release keinen Schritt, steht statt der Liste genau eine Zeile `none`. Im Release steht der Inhalt unter der Überschrift `## Upgrade steps` und reicht bis zur nächsten Überschrift `## `; von dort übernimmt ihn die Software Factory in die Pull Requests, mit denen sie Projekte auf die Version hebt.
+
+Projekte pinnen eine genaue Version, Renovate schlägt Updates als PR vor ([`templates/renovate.json`](templates/renovate.json)).
 
 Der Workflow lädt seine Actions aus genau dem Commit, den das Projekt aufruft (über `job_workflow_sha` im OIDC-Token). Version von Workflow und Actions können so nicht auseinanderlaufen.
 

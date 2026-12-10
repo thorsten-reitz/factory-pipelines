@@ -1,0 +1,207 @@
+# Release von factory-pipelines in einem Lauf. Start von Hand auf main: Actions → release → Run workflow
+# (Version vX.Y.Z), oder scripts/release.sh vX.Y.Z [--probelauf].
+#
+#   prepare    Prüfen, bevor etwas geändert wird (scripts/release-version.sh check): Branch main, Tag noch frei,
+#              höher als die letzte Version, Upgrade-Schritte vorhanden und in fester Form. Dann der
+#              Versions-Commit (Vorlagen, README, upgrade/unreleased.md → upgrade/vX.Y.Z.md), Push nach main.
+#   self-test  Selbsttest auf genau diesem Commit. Ein Push mit dem GITHUB_TOKEN startet keine Workflows,
+#              workflow_dispatch schon: Der Job startet self-test.yml auf main und wartet. Liegt für den Commit
+#              schon ein grüner oder laufender Selbsttest vor (zweiter Start), nimmt er diesen.
+#   release    Grün: Tag vX.Y.Z und Major-Tag (v0) auf diesen Commit, GitHub-Release mit "## Upgrade steps"
+#              und den erzeugten Notes.
+#   publish    Backup-Image für den Tag (publish.yml als wiederverwendbarer Workflow; der Tag-Push mit dem
+#              GITHUB_TOKEN startet publish.yml nicht von selbst).
+#
+# Rot oder Fehler: kein Tag, kein Release. Der Versions-Commit bleibt auf main; nach der Korrektur denselben
+# Workflow mit derselben Version noch einmal starten, er macht dort weiter.
+# Probelauf (rehearsal): alles außer dem Push von Commit und Tags und dem Release. Der Selbsttest läuft dann auf
+# dem Stand von main vor dem Versions-Commit, das Image wird gebaut, aber nicht gepusht.
+name: release
+run-name: "release ${{ inputs.version }}${{ inputs.rehearsal && ' (Probelauf)' || '' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version vX.Y.Z"
+        required: true
+        type: string
+      rehearsal:
+        description: "Probelauf: nichts pushen, kein Release"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.bump.outputs.sha }}
+    env:
+      V: ${{ inputs.version }}
+      REHEARSAL: ${{ inputs.rehearsal }}
+    steps:
+      - name: Nur auf main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Den Workflow auf main starten (gestartet auf $GITHUB_REF)"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Prüfen
+        run: scripts/release-version.sh check "$V"
+      - name: Versions-Commit
+        id: bump
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BASE=$(git rev-parse HEAD)
+          scripts/release-version.sh bump "$V" | tee -a "$GITHUB_STEP_SUMMARY"
+          SHA=$(git rev-parse HEAD)
+          if [ "$SHA" != "$BASE" ]; then
+            { echo; echo '```diff'; git show --stat --patch --format='%H %s' HEAD; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            if [ "$REHEARSAL" = true ]; then
+              echo "Probelauf: Versions-Commit nicht gepusht; der Selbsttest läuft auf ${BASE:0:7} (main)." >> "$GITHUB_STEP_SUMMARY"
+              SHA="$BASE"
+            else
+              # Kein Force: Ist main inzwischen weiter, schlägt der Push fehl und es bleibt alles, wie es war.
+              git push origin HEAD:refs/heads/main
+            fi
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+  self-test:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ needs.prepare.outputs.sha }}
+      REHEARSAL: ${{ inputs.rehearsal }}
+    steps:
+      - name: Selbsttest auf dem Versions-Commit
+        run: |
+          runs() {  # neuester Lauf von self-test.yml auf $SHA aus push oder workflow_dispatch: "<id> <status> <conclusion>"
+            gh run list --workflow self-test.yml --commit "$SHA" --limit 20 --json databaseId,status,conclusion,event,createdAt \
+              --jq "[.[] | select(.event == \"push\" or .event == \"workflow_dispatch\") | select(${1:-true})][0] // empty
+                    | \"\(.databaseId) \(.status) \(.conclusion)\""
+          }
+          ID=""
+          if [ "$REHEARSAL" != true ]; then
+            read -r ID STATUS CONCLUSION <<< "$(runs)" || true
+            if [ -n "$ID" ] && [ "$STATUS" = completed ] && [ "$CONCLUSION" != success ]; then ID=""; fi
+            [ -z "$ID" ] || echo "Selbsttest auf ${SHA:0:7} liegt schon vor ($STATUS ${CONCLUSION:-}): Lauf $ID"
+          fi
+          if [ -z "$ID" ]; then
+            START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            OUT=$(gh api -X POST "repos/$GH_REPO/actions/workflows/self-test.yml/dispatches" -f ref=main)
+            ID=$(printf '%s' "$OUT" | jq -r '.workflow_run_id // empty' 2>/dev/null || true)
+            # Ältere API-Antwort ohne Lauf-ID: den neuen Lauf über Commit und Startzeit finden
+            for _ in $(seq 1 30); do
+              [ -z "$ID" ] || break
+              sleep 5
+              read -r ID _ _ <<< "$(runs ".event == \"workflow_dispatch\" and .createdAt >= \"$START\"")" || true
+            done
+            [ -n "$ID" ] || { echo "::error::Gestarteten Selbsttest nicht gefunden"; exit 1; }
+            echo "Selbsttest gestartet: Lauf $ID"
+          fi
+          HEAD_SHA=$(gh run view "$ID" --json headSha --jq .headSha)
+          if [ "$HEAD_SHA" != "$SHA" ]; then
+            echo "::error::Der Selbsttest läuft auf $HEAD_SHA, nicht auf ${SHA}: main ist inzwischen weiter. Den Workflow mit derselben Version noch einmal starten."
+            exit 1
+          fi
+          URL=$(gh run view "$ID" --json url --jq .url)
+          echo "Selbsttest auf \`${SHA:0:7}\`: $URL" >> "$GITHUB_STEP_SUMMARY"
+          gh run watch "$ID" --exit-status --interval 30 > /dev/null || {
+            echo "::error::Selbsttest auf ${SHA:0:7} nicht grün: $URL"
+            exit 1
+          }
+          echo "Selbsttest grün." >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: [prepare, self-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      V: ${{ inputs.version }}
+      SHA: ${{ needs.prepare.outputs.sha }}
+      REHEARSAL: ${{ inputs.rehearsal }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+      - name: Release-Notes
+        run: |
+          # Upgrade-Schritte zuerst: Die Software Factory sucht den Abschnitt "## Upgrade steps" und übernimmt ihn
+          # bis zur nächsten Überschrift "## " in die PRs, mit denen sie Projekte auf die Version hebt.
+          scripts/release-version.sh notes "$V" > notes.md
+          PREV=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$V" -f target_commitish="$SHA" \
+            ${PREV:+-f previous_tag_name="$PREV"} --jq .body >> notes.md
+          T="Release-Notes $V"
+          [ "$REHEARSAL" != true ] || T="$T (Probelauf)"
+          { echo "### $T"; echo; cat notes.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Tags und Release
+        if: ${{ !inputs.rehearsal }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          MAJOR="${V%%.*}"
+          git tag -a "$V" -m "$V" "$SHA"
+          git tag -fa "$MAJOR" -m "$MAJOR → $V" "$SHA"
+          # beide Tags oder keiner
+          git push --atomic origin "refs/tags/$V" "+refs/tags/$MAJOR"
+          gh release create "$V" --verify-tag --title "$V" --notes-file notes.md || {
+            echo "::error::Tags $V und $MAJOR gesetzt, das Release fehlt: gh release create $V --verify-tag --title $V --notes-file … (Notes in der Zusammenfassung)"
+            exit 1
+          }
+          echo "Veröffentlicht: $V (und $MAJOR) auf \`${SHA:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: release
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      version: ${{ inputs.version }}
+      rehearsal: ${{ inputs.rehearsal }}
+
+  outcome:
+    needs: [prepare, self-test, release, publish]
+    if: ${{ failure() && !inputs.rehearsal }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      V: ${{ inputs.version }}
+      RELEASE: ${{ needs.release.result }}
+    steps:
+      - name: Was jetzt zu tun ist
+        run: |
+          if [ "$RELEASE" = success ]; then
+            MSG="Release $V ist angelegt, das Backup-Image fehlt: im Lauf \"Re-run failed jobs\" wählen."
+          else
+            MSG="Kein Release $V und kein Tag $V. Ein schon gepushter Versions-Commit bleibt auf main. Ursache beheben (Fehler im Job oben), dann den Workflow mit derselben Version noch einmal starten: Er macht beim Versions-Commit weiter."
+          fi
+          echo "::error::$MSG"
+          echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
+          exit 1

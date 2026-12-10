@@ -2,7 +2,7 @@
 #
 #   jobs:
 #     release:
-#       uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release.yml@v0.4.2
+#       uses: thorsten-reitz/factory-pipelines/.github/workflows/java-release.yml@vX.Y.Z
 #       permissions: { contents: write, packages: write, attestations: write, id-token: write, pull-requests: write, actions: read }
 #       with:
 #         dry-run: ${{ inputs.dry-run }}

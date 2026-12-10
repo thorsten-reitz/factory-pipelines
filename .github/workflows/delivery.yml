@@ -2,7 +2,7 @@
 #
 #   jobs:
 #     delivery:
-#       uses: thorsten-reitz/factory-pipelines/.github/workflows/delivery.yml@v0.4.2
+#       uses: thorsten-reitz/factory-pipelines/.github/workflows/delivery.yml@vX.Y.Z
 #       with:
 #         config: .factory/delivery.json
 #
