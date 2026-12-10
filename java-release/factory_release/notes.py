@@ -34,15 +34,25 @@ def build(
     minor_tag: str = "none",
     scan: Path | None = None,
     assets: list[str] | None = None,
+    signer_repo: str | None = None,
 ) -> str:
+    """signer_repo: Repository der Release-Workflows (factory-pipelines). Die Attestierungen signiert der
+    wiederverwendbare Workflow, nicht das Projekt; ohne --signer-repo lehnt `gh attestation verify` sie ab."""
     rehearsal = mode == "rehearsal"
     body = changelog.section_for(root / config["changelog"], version, fallback=mode != "release")
     lines: list[str] = []
     if rehearsal:
+        targets = []
+        if config.get("image"):
+            targets.append("The image went to a separate rehearsal name.")
+        if config.get("central"):
+            targets.append("Maven Central only validated the bundle and dropped it.")
         lines += [
-            f"> **Publish rehearsal** for {versions.base(version)}: the whole publish path ran on a pre-release tag. "
-            "The image went to a separate rehearsal name, Maven Central only validated the bundle and dropped it. "
-            "Do not use these files.",
+            " ".join(
+                [f"> **Publish rehearsal** for {versions.base(version)}: the whole publish path ran on a pre-release tag."]
+                + targets
+                + ["Do not use these files."]
+            ),
             "",
         ]
     elif mode == "dry-run":
@@ -102,19 +112,20 @@ def build(
         lines += ["`SHA256SUMS` covers every attached file: `sha256sum -c SHA256SUMS`.", ""]
     lines.append("Build provenance attestations:")
     lines.append("")
+    owner = f"--repo {repository}" + (f" --signer-repo {signer_repo}" if signer_repo else "")
     for asset in assets or []:
         if asset != "SHA256SUMS" and not asset.endswith(".spdx.json") and not asset.endswith(".cdx.json"):
-            lines.append(f"- `gh attestation verify {asset} --repo {repository}`")
+            lines.append(f"- `gh attestation verify {asset} {owner}`")
     if central and not rehearsal:
         module = next((m for m in central["modules"] if m["packaging"] == "jar"), None)
         if module:
             jar = f"{module['artifactId']}-{version}.jar"
             lines.append(
-                f"- `gh attestation verify {jar} --repo {repository}` "
+                f"- `gh attestation verify {jar} {owner}` "
                 f"(from `{group_path(central['namespace'])}/{module['artifactId']}/{version}/`)"
             )
     if image and digest:
-        lines.append(f"- `gh attestation verify oci://{image}:{version} --repo {repository}`")
+        lines.append(f"- `gh attestation verify oci://{image}:{version} {owner}`")
     lines += [
         "",
         "Add `--predicate-type https://cyclonedx.org/bom` (JAR) or `--predicate-type https://spdx.dev/Document/v2.3` "

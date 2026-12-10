@@ -103,10 +103,10 @@
           "default": []
         },
         "stage": {
-          "description": "Legt die Artefakte ohne Signatur in $STAGING ab (Maven-Repository-Layout). Ohne Tests, die liefen vorher.",
+          "description": "Legt die Artefakte ohne Signatur in $STAGING ab (Maven-Repository-Layout). Ohne Tests, Integrationstests und Abdeckungsprüfung: die liefen vorher in den Checks.",
           "type": "string",
           "minLength": 1,
-          "default": "./mvnw -B -ntp -Prelease -DskipTests deploy dependency:list -DincludeScope=runtime -DoutputFile=target/runtime-dependencies.txt -DappendOutput=false -DaltDeploymentRepository=release-staging::file://$STAGING"
+          "default": "./mvnw -B -ntp -Prelease -DskipTests -DskipITs -Djacoco.skip=true deploy dependency:list -DincludeScope=runtime -DoutputFile=target/runtime-dependencies.txt -DappendOutput=false -DaltDeploymentRepository=release-staging::file://$STAGING"
         }
       }
     },

@@ -86,7 +86,8 @@ def run(config: dict, mode: str, version: str, commit: str, env: dict[str, str])
         # Auch im Probelauf: er soll zeigen, ob die App beim echten Release ankommt
         warn(
             "keine GitHub App für den Snapshot-PR (RELEASE_APP_CLIENT_ID, RELEASE_APP_PRIVATE_KEY): der PR wird mit dem "
-            "GITHUB_TOKEN geöffnet, seine CI startet erst nach Schließen und wieder Öffnen. Sind die Secrets gesetzt, "
+            "GITHUB_TOKEN geöffnet, seine Checks starten erst, wenn jemand den Branch unter eigenem Konto neu pusht "
+            "(Schließen und wieder Öffnen startet keine Workflows, die nur auf push laufen). Sind die Secrets gesetzt, "
             "muss der Aufruf sie namentlich übergeben: secrets: inherit reicht nicht über die Grenze der Organisation"
         )
 

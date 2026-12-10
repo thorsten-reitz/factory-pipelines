@@ -186,6 +186,48 @@ class NotesAndFilesTest(unittest.TestCase):
             self.assertIn("Validated by the Central Portal and dropped", rehearsal)
             self.assertIn("- Fixed it.", rehearsal)
 
+    def test_verify_commands_name_the_signing_workflow_repository(self):
+        # Die Attestierungen signiert der Release-Workflow in factory-pipelines; ohne --signer-repo scheitert verify
+        cfg = config.parse(copy.deepcopy(BASE_CONFIG))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_project(Path(tmp) / "p", changelog="# C\n\n## [1.0.0] - 2026-12-08\n\n- Fixed it.\n")
+            text = notes.build(cfg, root, "1.0.0", "release", "example-org/demo", image="ghcr.io/example-org/demo",
+                               digest="sha256:" + "1" * 64, assets=["demo-1.0.0.jar", "SHA256SUMS"],
+                               signer_repo="thorsten-reitz/factory-pipelines")
+            commands = [line for line in text.splitlines() if "gh attestation verify" in line]
+            self.assertEqual(len(commands), 3, commands)  # angehängte Datei, Central-JAR, Image
+            for command in commands:
+                self.assertIn("--repo example-org/demo --signer-repo thorsten-reitz/factory-pipelines`", command)
+            self.assertIn("gh attestation verify oci://ghcr.io/example-org/demo:1.0.0 --repo", text)
+
+    def test_notes_command_passes_the_signer_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root = write_project(tmp / "p")
+            (tmp / "assets").mkdir()
+            (tmp / "assets" / "demo-0.2.0.jar").write_bytes(b"jar")
+            result = run_cli(root, "notes", "0.2.0", "--mode", "dry-run", "--out", str(tmp / "notes.md"),
+                             "--assets-dir", str(tmp / "assets"), "--signer-repo", "thorsten-reitz/factory-pipelines")
+            self.assertEqual(result.code, 0, result)
+            text = (tmp / "notes.md").read_text(encoding="utf-8")
+            self.assertIn("gh attestation verify demo-0.2.0.jar --repo", text)
+            self.assertIn("--signer-repo thorsten-reitz/factory-pipelines`", text)
+
+    def test_rehearsal_banner_names_only_configured_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_project(Path(tmp) / "p", changelog="# C\n\n## [1.0.0] - 2026-12-08\n\n- Fixed it.\n")
+            image_only = config.parse({"name": "demo", "image": {"name": "ghcr.io/example-org/demo"}})
+            central_only = config.parse({"name": "demo", "central": copy.deepcopy(BASE_CONFIG["central"])})
+
+            def banner(cfg: dict) -> str:
+                return notes.build(cfg, root, "1.0.0-rc.1", "rehearsal", "example-org/demo").splitlines()[0]
+
+            self.assertIn("separate rehearsal name", banner(image_only))
+            self.assertNotIn("Maven Central", banner(image_only))
+            self.assertIn("Maven Central only validated", banner(central_only))
+            self.assertNotIn("image", banner(central_only))
+            self.assertTrue(banner(central_only).endswith("Do not use these files."))
+
     def test_collect_assets_and_checksums(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

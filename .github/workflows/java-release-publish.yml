@@ -235,6 +235,8 @@ jobs:
           FILES: ${{ fromJSON(inputs.build).files && format('{0}/files', runner.temp) || '' }}
           IMAGE_DIR: ${{ env.TARGET != '' && format('{0}/image', runner.temp) || '' }}
           MINOR_TAG: ${{ steps.push.outputs.minor-tag || 'none' }}
+          # Signer der Attestierungen ist dieser Workflow in factory-pipelines, nicht das Projekt
+          PIPELINES_REPO: ${{ steps.ref.outputs.repo }}
         run: |
           set -euo pipefail
           r() { python3 .pipelines/java-release/release.py --project "$PROJECT" --config "$CONFIG" "$@"; }
@@ -242,7 +244,8 @@ jobs:
           scan=""
           if [ -f "$RUNNER_TEMP/image/trivy-critical.json" ]; then scan="$RUNNER_TEMP/image/trivy-critical.json"; fi
           r notes "$VERSION" --mode "$MODE" --out "$RUNNER_TEMP/notes.md" --image "$TARGET" --digest "$DIGEST" \
-            --platforms "$PLATFORMS" --minor-tag "$MINOR_TAG" --scan "$scan" --assets-dir "$RUNNER_TEMP/assets"
+            --platforms "$PLATFORMS" --minor-tag "$MINOR_TAG" --scan "$scan" --assets-dir "$RUNNER_TEMP/assets" \
+            --signer-repo "$PIPELINES_REPO"
           r github-release "$VERSION" --mode "$MODE" --commit "$COMMIT" --notes "$RUNNER_TEMP/notes.md" --assets-dir "$RUNNER_TEMP/assets"
           {
             echo "### GitHub Release v$VERSION"
@@ -296,7 +299,7 @@ jobs:
         if: env.MODE == 'rehearsal'
         env:
           NEXT: ${{ steps.next.outputs.next }}
-          TOKEN_SOURCE: ${{ env.HAS_APP == 'true' && 'GitHub App (CI startet)' || 'GITHUB_TOKEN (CI startet erst nach Schließen und wieder Öffnen)' }}
+          TOKEN_SOURCE: ${{ env.HAS_APP == 'true' && 'GitHub App (CI startet)' || 'GITHUB_TOKEN (Checks starten erst nach einem Push des Branches unter eigenem Konto)' }}
         working-directory: project
         run: |
           {
@@ -321,8 +324,10 @@ jobs:
           if [ "$HAS_APP" = true ]; then
             ci="Opened with the release GitHub App token, so the checks start on their own."
           else
-            ci="Opened with the workflow's GITHUB_TOKEN, which starts no workflows: close and reopen this pull request to run the checks."
-            echo "::warning::Snapshot-PR mit dem GITHUB_TOKEN geöffnet: zum Start der CI schließen und wieder öffnen (oder RELEASE_APP_CLIENT_ID und RELEASE_APP_PRIVATE_KEY einrichten und im Aufruf namentlich übergeben, nicht mit secrets: inherit)" >&2
+            # Schließen und wieder Öffnen startet nur pull_request-Workflows; Pflicht-Checks, die nur auf push
+            # laufen (off-core: Secret-Scan), blieben aus. Ein Push unter eigenem Konto startet beide.
+            ci="Opened with the workflow's GITHUB_TOKEN, which starts no workflows. To run the checks, push this branch again under your own account: \`git fetch origin $BRANCH && git switch $BRANCH && git commit --amend --no-edit && git push --force-with-lease\`. Closing and reopening the pull request is not enough: it starts only workflows triggered by \`pull_request\`, so checks that run only on \`push\` stay missing."
+            echo "::warning::Snapshot-PR mit dem GITHUB_TOKEN geöffnet, seine Checks starten nicht von selbst: den Branch $BRANCH unter dem eigenen Konto neu pushen (der PR sagt, wie). Schließen und wieder Öffnen startet nur pull_request-Workflows, keine, die nur auf push laufen. Dauerhaft: GitHub App (RELEASE_APP_CLIENT_ID, RELEASE_APP_PRIVATE_KEY) einrichten und im Aufruf namentlich übergeben, nicht mit secrets: inherit" >&2
           fi
           body="Released $VERSION. This sets every POM to $NEXT and adds an empty \"Unreleased\" section to the changelog.
 

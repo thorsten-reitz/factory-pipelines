@@ -169,6 +169,62 @@ class ModeTest(unittest.TestCase):
         result = self.prepare("push", "tag", "v0.2.0")
         self.assertIn("keine aktive Tag-Regel", result.stderr)
 
+    @staticmethod
+    def ruleset(id_: int, name: str, include: list[str], rules: list[str], bypass: bool = False, exclude=None) -> dict:
+        return {
+            "id": id_, "name": name, "target": "tag", "enforcement": "active",
+            "conditions": {"ref_name": {"include": include, "exclude": exclude or []}},
+            "rules": [{"type": t} for t in rules],
+            "bypass_actors": [{"actor_type": "RepositoryRole"}] if bypass else [],
+        }
+
+    def test_tag_rules_all_rulesets_count_in_any_order(self):
+        # off-engine: "[tf] Prevent tag deletion" mit Admin-Bypass vor "Release tags" ohne Bypass
+        self.tag("v0.2.0")
+        with_bypass = self.ruleset(1, "[tf] Prevent tag deletion", ["~ALL"], ["deletion", "update"], bypass=True)
+        strict = self.ruleset(2, "Release tags", ["refs/tags/v*"], ["deletion", "update"])
+        for order in ([with_bypass, strict], [strict, with_bypass]):
+            self.github.rulesets[:] = order
+            result = self.prepare("push", "tag", "v0.2.0")
+            self.assertEqual(result.code, 0, result)
+            self.assertNotIn("::warning::Tag-Regel", result.stderr)
+            self.assertNotIn("keine aktive Tag-Regel", result.stderr)
+            self.assertIn("Tag-Schutz: v0.2.0", result.stderr)
+
+    def test_tag_rules_combine_and_match_patterns(self):
+        self.tag("v0.2.0")
+        # Regeln zweier Regelsätze ohne Bypass ergeben zusammen den Schutz; '**' und '*' decken v-Tags ab
+        self.github.rulesets[:] = [
+            self.ruleset(1, "no deletion", ["refs/tags/**"], ["deletion"]),
+            self.ruleset(2, "no update", ["refs/tags/*"], ["non_fast_forward"]),
+        ]
+        result = self.prepare("push", "tag", "v0.2.0")
+        self.assertIn("Tag-Schutz: v0.2.0", result.stderr)
+        # exclude nimmt den Tag heraus; ein Muster mit '/' passt nicht über '*'
+        self.github.rulesets[:] = [
+            self.ruleset(1, "all but v0", ["~ALL"], ["deletion", "update"], exclude=["refs/tags/v0.*"]),
+            self.ruleset(2, "nested only", ["refs/tags/*/v*"], ["deletion", "update"]),
+        ]
+        result = self.prepare("push", "tag", "v0.2.0")
+        self.assertIn("keine aktive Tag-Regel gefunden, die v0.2.0", result.stderr)
+        # nur mit Bypass geschützt: Warnung nennt alle betroffenen Regelsätze
+        self.github.rulesets[:] = [
+            self.ruleset(1, "a", ["refs/tags/v*.*.*"], ["deletion"], bypass=True),
+            self.ruleset(2, "b", ["refs/tags/v*"], ["update"], bypass=True),
+        ]
+        result = self.prepare("push", "tag", "v0.2.0")
+        self.assertIn("::warning::Tag-Regeln 'a', 'b' haben Ausnahmen", result.stderr)
+
+    def test_ref_pattern(self):
+        from factory_release.mode import ref_pattern
+
+        self.assertTrue(ref_pattern("refs/tags/v*").match("refs/tags/v1.2.3"))
+        self.assertTrue(ref_pattern("refs/tags/v*.*.*").match("refs/tags/v1.2.3"))
+        self.assertTrue(ref_pattern("refs/tags/**").match("refs/tags/a/b"))
+        self.assertFalse(ref_pattern("refs/tags/*").match("refs/tags/a/b"))
+        self.assertFalse(ref_pattern("refs/tags/v?").match("refs/tags/v10"))
+        self.assertFalse(ref_pattern("refs/tags/v1.*").match("refs/tags/v10.0.0"))
+
     def test_without_image_and_central(self):
         config = copy.deepcopy(BASE_CONFIG)
         del config["image"], config["central"]

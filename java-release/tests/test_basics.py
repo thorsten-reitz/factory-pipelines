@@ -32,6 +32,9 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(parsed["image"]["rehearsal"], "ghcr.io/example-org/demo-rehearsal")
         self.assertEqual(parsed["image"]["platforms"], ["linux/amd64"])
         self.assertTrue(parsed["central"]["sbom"])
+        # Ablegen ohne Tests, ITs (Failsafe) und Abdeckungsprüfung: die liefen in den Checks (off-core 0.2.0)
+        for flag in ("-DskipTests", "-DskipITs", "-Djacoco.skip=true", "release-staging::file://$STAGING"):
+            self.assertIn(flag, parsed["central"]["stage"])
 
     def test_every_problem_at_once(self):
         raw = {"name": "x", "javaa": ["21"], "java": ["21", "21"], "image": {"name": "GHCR.io/x:1"}, "jar": {"path": "a.jar", "asset": "a.jar"}}
