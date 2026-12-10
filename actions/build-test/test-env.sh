@@ -51,4 +51,4 @@ else
   echo "Kein \"e2e\"-Befehl in .factory/setup.json, nur Health geprüft."
   timing E2E "" skipped "kein e2e in .factory/setup.json"
 fi
-PHASE=done
+PHASE=finished
