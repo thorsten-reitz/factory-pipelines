@@ -106,7 +106,8 @@ jobs:
             [ -z "$ID" ] || echo "Selbsttest auf ${SHA:0:7} liegt schon vor ($STATUS ${CONCLUSION:-}): Lauf $ID"
           fi
           if [ -z "$ID" ]; then
-            START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            # eine Minute Spielraum für die Uhr des Runners; den Commit prüft der Schritt danach
+            START=$(date -u -d '-1 min' +%Y-%m-%dT%H:%M:%SZ)
             OUT=$(gh api -X POST "repos/$GH_REPO/actions/workflows/self-test.yml/dispatches" -f ref=main)
             ID=$(printf '%s' "$OUT" | jq -r '.workflow_run_id // empty' 2>/dev/null || true)
             # Ältere API-Antwort ohne Lauf-ID: den neuen Lauf über Commit und Startzeit finden
