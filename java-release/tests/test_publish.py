@@ -200,6 +200,35 @@ class NotesAndFilesTest(unittest.TestCase):
                 self.assertIn("--repo example-org/demo --signer-repo thorsten-reitz/factory-pipelines`", command)
             self.assertIn("gh attestation verify oci://ghcr.io/example-org/demo:1.0.0 --repo", text)
 
+    def test_sbom_commands_name_what_the_workflow_attests(self):
+        # Die SBOM des Images hängt am Digest der Plattform, nicht am Tag (Befund aus off-deploy 0.1.0)
+        base = {"name": "demo", "image": {"name": "ghcr.io/example-org/demo", "platforms": ["linux/amd64", "linux/arm64"]}}
+        with_jar = {"path": "target/demo.jar", "asset": "demo-{version}.jar", "sbom": {"path": "target/sbom.json"}}
+        without_sbom = {"path": "target/demo.jar", "asset": "demo-{version}.jar"}
+        owner = "--repo example-org/demo --signer-repo thorsten-reitz/factory-pipelines"
+        amd64, arm64 = "sha256:" + "2" * 64, "sha256:" + "3" * 64
+
+        def sbom_lines(cfg: dict, **image_args) -> list[str]:
+            text = notes.build(config.parse(cfg), root, "1.0.0", "release", "example-org/demo",
+                               assets=["demo-1.0.0.jar", "SHA256SUMS"], signer_repo="thorsten-reitz/factory-pipelines", **image_args)
+            self.assertEqual("SBOM attestations:" in text, "--predicate-type" in text)
+            return [line for line in text.splitlines() if "--predicate-type" in line]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_project(Path(tmp) / "p", changelog="# C\n\n## [1.0.0] - 2026-12-08\n\n- Fixed it.\n")
+            pushed = {"image": "ghcr.io/example-org/demo", "digest": "sha256:" + "1" * 64,
+                      "platforms": {"linux/arm64": arm64, "linux/amd64": amd64}}
+            spdx = [f"- `gh attestation verify oci://ghcr.io/example-org/demo@{digest} {owner} "
+                    f"--predicate-type https://spdx.dev/Document/v2.3` (image, `{platform}`)"
+                    for platform, digest in (("linux/amd64", amd64), ("linux/arm64", arm64))]
+            cyclonedx = (f"- `gh attestation verify demo-1.0.0.jar {owner} "
+                         "--predicate-type https://cyclonedx.org/bom` (`demo-1.0.0.cdx.json`)")
+            self.assertEqual(sbom_lines(base, **pushed), spdx)
+            self.assertEqual(sbom_lines({**base, "jar": with_jar}, **pushed), [cyclonedx, *spdx])
+            self.assertEqual(sbom_lines({"name": "demo", "jar": with_jar}), [cyclonedx])
+            self.assertEqual(sbom_lines({"name": "demo", "jar": without_sbom}), [])
+            self.assertEqual(sbom_lines({"name": "demo", "central": copy.deepcopy(BASE_CONFIG["central"])}), [])
+
     def test_notes_command_passes_the_signer_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

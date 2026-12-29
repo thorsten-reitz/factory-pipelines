@@ -7,6 +7,11 @@ from pathlib import Path
 
 from . import changelog, versions
 from .central import group_path
+from .files import jar_sbom_name
+
+# Prädikat-Typen, mit denen actions/attest die SBOMs signiert
+SPDX = "https://spdx.dev/Document/v2.3"
+CYCLONEDX = "https://cyclonedx.org/bom"
 
 
 def unfixed_criticals(report: Path) -> list[str]:
@@ -126,9 +131,20 @@ def build(
             )
     if image and digest:
         lines.append(f"- `gh attestation verify oci://{image}:{version} {owner}`")
-    lines += [
-        "",
-        "Add `--predicate-type https://cyclonedx.org/bom` (JAR) or `--predicate-type https://spdx.dev/Document/v2.3` "
-        "(image) to verify an SBOM attestation.",
-    ]
+
+    # Nur die SBOMs, die der Workflow attestiert: die des lauffähigen JARs und je Plattform die des Images. Die
+    # SBOM des Images hängt am Digest der Plattform; mit dem Tag (Digest des Index) findet verify sie nicht.
+    sboms = []
+    jar = config.get("jar")
+    if jar and jar.get("sbom"):
+        asset = jar["asset"].replace("{version}", version)
+        if asset in (assets or []):
+            sboms.append(f"- `gh attestation verify {asset} {owner} --predicate-type {CYCLONEDX}` (`{jar_sbom_name(asset)}`)")
+    if image and digest:
+        for platform, platform_digest in sorted((platforms or {}).items()):
+            sboms.append(
+                f"- `gh attestation verify oci://{image}@{platform_digest} {owner} --predicate-type {SPDX}` (image, `{platform}`)"
+            )
+    if sboms:
+        lines += ["", "SBOM attestations:", "", *sboms]
     return "\n".join(lines) + "\n"
